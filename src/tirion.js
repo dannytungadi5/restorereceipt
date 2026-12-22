@@ -10,7 +10,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 
 const GENERATED = "src/generated/check-chunk.js";
 const TASK = `Create the file ${GENERATED} (create the folder if needed). ES module, node: builtins only.
@@ -27,14 +28,90 @@ function log(logPath, record) {
   appendFileSync(logPath, JSON.stringify({ ts: new Date().toISOString(), ...record }) + "\n");
 }
 
-/** Ask the coding agent to write the checker. Returns true when a file appeared. */
+/**
+ * Locate the checker generator's executable and return its absolute path.
+ *
+ * An absolute path is required: a bare command name would be resolved through PATH, which lets
+ * whichever directory happens to come first on PATH decide which program actually runs. The
+ * candidates are tried in the order below and the first one that exists wins, so the search is
+ * predictable and a reader can see exactly what is attempted.
+ *
+ * @returns {string} absolute path to the executable
+ */
+function findExecutable() {
+  const candidates = [];
+  if (process.env.TIRION_BIN) {
+    // An override is only useful if it is unambiguous. A bare name or a relative path would be
+    // resolved against PATH or the working directory, which is exactly what this function exists
+    // to prevent, so it is rejected instead of being passed along.
+    if (!isAbsolute(process.env.TIRION_BIN)) {
+      throw new Error(
+        `TIRION_BIN must be an absolute path, got "${process.env.TIRION_BIN}". ` +
+          "Use the full path to the executable, for example /usr/local/bin/tirion.",
+      );
+    }
+    candidates.push(process.env.TIRION_BIN);
+  }
+  candidates.push(join(process.cwd(), "node_modules", ".bin", "tirion"));
+  candidates.push(join(homedir(), ".local", "bin", "tirion"));
+  candidates.push(join(homedir(), ".cargo", "bin", "tirion"));
+  candidates.push("/usr/local/bin/tirion");
+  candidates.push("/usr/bin/tirion");
+  for (const candidate of candidates) {
+    if (candidate && isAbsolute(candidate) && existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    `the checker generator executable was not found. Looked for: ${candidates.join(", ")}. ` +
+      "Set TIRION_BIN to its absolute path.",
+  );
+}
+
+/**
+ * The child gets an explicit environment instead of inheriting this process's wholesale, so
+ * nothing unexpected is passed down and PATH is a fixed value rather than whatever the caller had.
+ *
+ * Forwarded values, and nothing else:
+ *   TIRION_*       settings belonging to the tool itself, such as TIRION_BIN
+ *   MODEL_API_KEY  the single credential the tool needs to reach its model
+ *
+ * @returns {Record<string,string>}
+ */
+function childEnvironment() {
+  const env = {
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: process.env.HOME ?? homedir(),
+    LANG: process.env.LANG ?? "C.UTF-8",
+    TERM: "dumb",
+  };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (name.startsWith("TIRION_") && value !== undefined) env[name] = value;
+  }
+  if (process.env.MODEL_API_KEY) env.MODEL_API_KEY = process.env.MODEL_API_KEY;
+  return env;
+}
+
+/** Ask the generator to write the checker. Returns true when a file appeared. */
 function generate(logPath) {
   mkdirSync("src/generated", { recursive: true });
   const started = Date.now();
+  let bin;
+  try {
+    bin = findExecutable();
+  } catch (err) {
+    // No silent fallback: without the generator there is no checker, and no release decision.
+    process.stderr.write(`${String(err.message ?? err)}\n`);
+    log(logPath, { phase: "tirion", action: "resolve-executable", ok: false, why: String(err.message ?? err) });
+    return false;
+  }
+  // Last line of defence: nothing but an absolute path is ever handed to spawnSync.
+  if (!isAbsolute(bin)) {
+    log(logPath, { phase: "tirion", action: "resolve-executable", ok: false, why: "not absolute" });
+    return false;
+  }
   const res = spawnSync(
-    "tirion",
+    bin,
     ["--prompt", TASK, "--prompt-permission-mode", "fail-on-ask"],
-    { encoding: "utf8", timeout: 300_000, env: process.env },
+    { encoding: "utf8", timeout: 300_000, env: childEnvironment() },
   );
   const out = `${res.stdout ?? ""}${res.stderr ?? ""}`;
   log(logPath, {
