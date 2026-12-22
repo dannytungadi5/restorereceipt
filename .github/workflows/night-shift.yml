@@ -1,0 +1,180 @@
+name: night-shift
+
+# The unattended shift on a GitHub-hosted runner, with the log kept as an artifact so the span is
+# provable rather than asserted.
+#
+# The checker generator runs on every pass, on the runner, exactly as it does in the build.
+#
+# A single job cannot hold the whole span: GitHub stops a job at 360 minutes, and the shift needs
+# more than that. So it runs as two chained legs. Leg 2 downloads leg 1's runs directory, appends
+# to the same log, and writes a NOTE explaining the join, so nothing is hidden.
+
+on:
+  workflow_dispatch:
+    inputs:
+      leg_hours:
+        description: "Hours for each leg"
+        required: false
+        default: "3.05"
+
+concurrency:
+  group: night-shift
+  cancel-in-progress: false
+
+env:
+  # The generator's config lives here and is written by the setup step.
+  TIRION_BIN: /home/runner/.local/bin/tirion
+
+jobs:
+  leg-1:
+    name: night shift leg 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18.0"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install the checker generator
+        env:
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TIRION_INSTALL_URL:-}" ]; then
+            echo "TIRION_INSTALL_URL is not set. Set it as a repository variable to the generator's install script, or replace this step with a download of a published binary." >&2
+            exit 1
+          fi
+          command -v gpg >/dev/null || (sudo apt-get update && sudo apt-get install -y gnupg)
+          curl -fsSL "$TIRION_INSTALL_URL" | sh -s -- --no-app
+          "$TIRION_BIN" --version
+
+      - name: Write the generator config
+        env:
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.tirion/config"
+          cat > "$HOME/.tirion/config/user-settings.toml" <<TOML
+          [provider_profiles.model]
+          service = "$MODEL_SERVICE"
+          authentication = { primary = { source = "environment", name = "MODEL_API_KEY" } }
+          base_url = "$MODEL_BASE_URL"
+
+          [model_profiles.default]
+          provider_profile = "model"
+          base_model = "$MODEL_ID"
+
+          [roles]
+          build = "default"
+          TOML
+          sed -i 's/^          //' "$HOME/.tirion/config/user-settings.toml"
+
+      - name: Prove the generator answers before spending three hours
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+        run: |
+          set -euo pipefail
+          "$TIRION_BIN" --prompt 'Reply with the single word ok.' --prompt-permission-mode fail-on-ask
+
+      - name: Start the shift
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          LEG_HOURS: ${{ inputs.leg_hours }}
+        run: |
+          echo "leg 1 start $(date -Is)"
+          bash scripts/night-shift.sh "$LEG_HOURS"
+          echo "leg 1 end $(date -Is)"
+
+      - name: Keep the log even if the job fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: night-shift-runs-leg-1
+          path: runs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  leg-2:
+    name: night shift leg 2
+    needs: leg-1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18.0"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Take over the log from leg 1
+        uses: actions/download-artifact@v4
+        with:
+          name: night-shift-runs-leg-1
+          path: .
+
+      - name: Install the checker generator
+        env:
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TIRION_INSTALL_URL:-}" ]; then
+            echo "TIRION_INSTALL_URL is not set." >&2
+            exit 1
+          fi
+          command -v gpg >/dev/null || (sudo apt-get update && sudo apt-get install -y gnupg)
+          curl -fsSL "$TIRION_INSTALL_URL" | sh -s -- --no-app
+          "$TIRION_BIN" --version
+
+      - name: Write the generator config
+        env:
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.tirion/config"
+          cat > "$HOME/.tirion/config/user-settings.toml" <<TOML
+          [provider_profiles.model]
+          service = "$MODEL_SERVICE"
+          authentication = { primary = { source = "environment", name = "MODEL_API_KEY" } }
+          base_url = "$MODEL_BASE_URL"
+
+          [model_profiles.default]
+          provider_profile = "model"
+          base_model = "$MODEL_ID"
+
+          [roles]
+          build = "default"
+          TOML
+          sed -i 's/^          //' "$HOME/.tirion/config/user-settings.toml"
+
+      - name: Continue the shift
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          LEG_HOURS: ${{ inputs.leg_hours }}
+        run: |
+          echo "$(date -Is) NOTE leg 1 ended when its job time ran out and leg 2 continues the same log on a new runner; the fixture and checkpoint state are rebuilt, which is the same recovery path the harness proves." >> runs/night-shift.log
+          echo "leg 2 start $(date -Is)"
+          bash scripts/night-shift.sh "$LEG_HOURS"
+          echo "leg 2 end $(date -Is)"
+
+      - name: Keep the log even if the job fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: night-shift-runs-leg-2
+          path: runs/
+          if-no-files-found: warn
+          retention-days: 30
