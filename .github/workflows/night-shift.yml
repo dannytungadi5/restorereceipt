@@ -6,8 +6,8 @@ name: night-shift
 # The checker generator runs on every pass, on the runner, exactly as it does in the build.
 #
 # A single job cannot hold the whole span: GitHub stops a job at 360 minutes, and the shift needs
-# more than that. So it runs as two chained legs. Leg 2 downloads leg 1's runs directory, appends
-# to the same log, and writes a NOTE explaining the join, so nothing is hidden.
+# more than that. So it runs as two chained legs. Leg 2 downloads the full runtime artifact and
+# resumes the same shift state, fixture, and any active checkpoint on a new runner.
 
 on:
   workflow_dispatch:
@@ -133,7 +133,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: night-shift-runs-leg-1
-          path: runs/
+          path: |
+            runs/
+            fixture/data/
           if-no-files-found: warn
           retention-days: 30
 
@@ -219,9 +221,10 @@ jobs:
           MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
           REQUIRE_SONAR_GATE: "1"
+          CONTINUE_SHIFT: "1"
           LEG_HOURS: ${{ inputs.leg_hours }}
         run: |
-          echo "$(date -Is) NOTE leg 1 ended when its job time ran out and leg 2 continues the same log on a new runner; the fixture and checkpoint state are rebuilt, which is the same recovery path the harness proves." >> runs/night-shift.log
+          echo "$(date -Is) NOTE leg 1 ended and leg 2 is continuing the same shift artifact, fixture, and active checkpoint on a new runner." >> runs/night-shift.log
           echo "leg 2 start $(date -Is)"
           bash scripts/night-shift.sh "$LEG_HOURS"
           echo "leg 2 end $(date -Is)"
@@ -231,6 +234,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: night-shift-runs-leg-2
-          path: runs/
+          path: |
+            runs/
+            fixture/data/
           if-no-files-found: warn
           retention-days: 30
