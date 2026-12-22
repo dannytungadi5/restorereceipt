@@ -53,8 +53,11 @@ export function buildReceipt(input) {
  */
 export function decide(receipt) {
   const safe =
+    receipt.results.length === receipt.chunksTotal &&
+    new Set(receipt.results.map((result) => result.chunk)).size === receipt.chunksTotal &&
     receipt.chunksFailed === 0 &&
     receipt.fingerprintsMatch === true &&
+    receipt.mutation.total > 0 &&
     receipt.mutation.caught === receipt.mutation.total &&
     receipt.sonarqube.gate === "PASSED" &&
     receipt.sonarqube.issuesTotal !== null &&
@@ -69,9 +72,14 @@ export function decide(receipt) {
  * @returns {string[]}
  */
 export function reasonFor(receipt) {
-  const reasons = receipt.failed.map((r) => `chunk ${r.chunk} (${r.table}) ${r.status}`);
+  const reasons = [];
+  if (receipt.results.length !== receipt.chunksTotal) {
+    reasons.push(`verified ${receipt.results.length} of ${receipt.chunksTotal} chunks`);
+  }
+  reasons.push(...receipt.failed.map((r) => `chunk ${r.chunk} (${r.table}) ${r.status}`));
   if (!receipt.fingerprintsMatch) reasons.push("fingerprint does not match control");
-  if (receipt.mutation.caught !== receipt.mutation.total) {
+  if (receipt.mutation.total <= 0) reasons.push("mutation set was not run");
+  else if (receipt.mutation.caught !== receipt.mutation.total) {
     reasons.push(`mutation caught ${receipt.mutation.caught}/${receipt.mutation.total}`);
   }
   if (receipt.sonarqube.gate !== "PASSED") {
@@ -94,6 +102,10 @@ export function reasonFor(receipt) {
  * @returns {string}
  */
 export function writeReceipt(dir, receipt) {
+  if (receipt.results.length !== receipt.chunksTotal ||
+      new Set(receipt.results.map((result) => result.chunk)).size !== receipt.chunksTotal) {
+    throw new Error(`refusing to write an incomplete receipt: verified ${new Set(receipt.results.map((result) => result.chunk)).size} of ${receipt.chunksTotal} chunks`);
+  }
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "receipt.json");
   writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`);
