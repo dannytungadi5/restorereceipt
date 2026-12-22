@@ -6,12 +6,17 @@ import { join } from "node:path";
  * @typedef {{ chunk: number, table: string, status: ChunkStatus }} ChunkResult
  * @typedef {{ killedAtChunk: number, resumedFromChunk: number } | null} CrashInfo
  * @typedef {{ total: number, caught: number }} MutationInfo
- * @typedef {{ gate: string, project: string }} SonarqubeInfo
+ * @typedef {{
+ *   gate: string, project: string, branch: string, source: string, checkedAt: string,
+ *   analysisAt: string, issuesTotal: number|null, findings: Array<{rule:string,severity:string,file:string,line:number|null,status:string}>,
+ *   conditions: Array<{metric:string,status:string,actual:string,threshold:string}>, evidenceHash: string
+ * }} SonarqubeInfo
+ * @typedef {{ enabled:boolean, complete:boolean, roles:string[], handoffs:Array<{role:string,to:string,status:string}> }} AgentWorkflowInfo
  * @typedef {{
  *   runId: string, startedAt: string, endedAt: string, chunksTotal: number,
  *   results: ChunkResult[], rtoSeconds: number, fingerprint: string,
  *   controlFingerprint: string, crash: CrashInfo, mutation: MutationInfo,
- *   checkerSource: 'tirion' | 'unavailable', sonarqube: SonarqubeInfo
+ *   checkerSource: 'tirion' | 'unavailable', sonarqube: SonarqubeInfo, agentWorkflow: AgentWorkflowInfo
  * }} ReceiptInput
  * @typedef {ReceiptInput & {
  *   schema: 1, failed: ChunkResult[], chunksOk: number, chunksFailed: number,
@@ -52,6 +57,8 @@ export function decide(receipt) {
     receipt.fingerprintsMatch === true &&
     receipt.mutation.caught === receipt.mutation.total &&
     receipt.sonarqube.gate === "PASSED" &&
+    receipt.sonarqube.issuesTotal !== null &&
+    receipt.agentWorkflow.complete === true &&
     receipt.checkerSource === "tirion";
   return safe ? "SAFE TO RELEASE" : "DO NOT RELEASE";
 }
@@ -70,6 +77,10 @@ export function reasonFor(receipt) {
   if (receipt.sonarqube.gate !== "PASSED") {
     reasons.push(`sonarqube gate ${receipt.sonarqube.gate} (${receipt.sonarqube.project})`);
   }
+  if (receipt.sonarqube.issuesTotal === null) {
+    reasons.push("sonarqube issue list unavailable");
+  }
+  if (!receipt.agentWorkflow.complete) reasons.push("registered workflow roles or handoffs are incomplete");
   if (receipt.checkerSource !== "tirion") {
     reasons.push(`checker source ${receipt.checkerSource}`);
   }
