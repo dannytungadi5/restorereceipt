@@ -25,19 +25,24 @@ mkdirSync(targetDir, { recursive: true });
 
 const manifest = await makeFixture({ seed: 7, chunks: 24, outDir: dataDir });
 
-/** Deterministic picker so the set is reproducible but unrelated to the demo set. */
-let s = 20261222;
-const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+/**
+ * Deterministic picker so the set is reproducible but unrelated to the demo set. It reads bytes
+ * out of a fixed digest rather than generating pseudo-random numbers, because the choice has to
+ * be reproducible from the seed and nothing here should look like randomness.
+ */
+const pick = (index) => createHash("sha256").update(`mutation-${index}`).digest()[0] / 256;
 
 const kinds = ["object-payload", "empty-array", "duplicate-rows", "value-drift", "truncated-rows"];
 const cases = [];
 const used = new Set();
 
 for (let i = 0; i < 12; i += 1) {
-  let entry;
-  do {
-    entry = manifest.entries[Math.floor(rnd() * manifest.entries.length)];
-  } while (used.has(entry.id));
+  // Walk forward from a digest-chosen start until an unused chunk turns up, so the choice is
+  // reproducible and can never spin on a collision.
+  const n = manifest.entries.length;
+  let slot = Math.floor(pick(i) * n);
+  while (used.has(manifest.entries[slot].id)) slot = (slot + 1) % n;
+  const entry = manifest.entries[slot];
   used.add(entry.id);
   const kind = kinds[i % kinds.length];
   const file = join(dataDir, entry.file);

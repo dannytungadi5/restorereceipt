@@ -21,7 +21,7 @@ LOG=runs/night-shift.log
 echo "$(date -Is) shift start, ${HOURS}h, pid $$" >> "$LOG"
 
 pass=0
-while [ "$(date +%s)" -lt "$END" ]; do
+while [[ "$(date +%s)" -lt "$END" ]]; do
   pass=$((pass + 1))
   seed=$(( (pass % 40) + 1 ))
   RUN_ID="night-$(date +%Y%m%dT%H%M%S)-p${pass}"
@@ -31,7 +31,7 @@ while [ "$(date +%s)" -lt "$END" ]; do
   rm -rf fixture/data
   node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" >> "$LOG" 2>&1
 
-  if [ $((pass % 2)) -eq 1 ]; then
+  if [[ $((pass % 2)) -eq 1 ]]; then
     node scripts/plant-corruptions.mjs >> "$LOG" 2>&1
   else
     export CLEAN_FIXTURE=1

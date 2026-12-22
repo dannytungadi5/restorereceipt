@@ -20,7 +20,7 @@ LOG="runs/$RUN_ID/log.jsonl"
 count_verifies() {
   local n
   n=$(grep -c '"phase":"verify"' "$LOG" 2>/dev/null)
-  [ -z "$n" ] && n=0
+  if [[ -z "$n" ]]; then n=0; fi
   echo "$n"
 }
 
@@ -35,8 +35,8 @@ PID=$!
 echo "   started pid $PID"
 
 i=0
-while [ "$i" -lt 600 ]; do
-  if [ "$(count_verifies)" -ge 1 ]; then break; fi
+while [[ "$i" -lt 600 ]]; do
+  if [[ "$(count_verifies)" -ge 1 ]]; then break; fi
   sleep 0.05
   i=$((i + 1))
 done
@@ -46,7 +46,7 @@ wait "$PID" 2>/dev/null
 BEFORE=$(count_verifies)
 echo "   killed after $BEFORE verified chunks (of 40)"
 
-if [ "$BEFORE" -ge 40 ]; then
+if [[ "$BEFORE" -ge 40 ]]; then
   echo "   WARNING: the run finished before the kill landed; this is not a mid-run crash"
 fi
 
@@ -61,7 +61,7 @@ echo
 echo "control fingerprint: $CONTROL"
 echo "crashed fingerprint: $CRASHED"
 echo
-if [ "$CONTROL" = "$CRASHED" ]; then
+if [[ "$CONTROL" == "$CRASHED" ]]; then
   echo "PASS: identical fingerprint after a SIGKILL at chunk $BEFORE and a resume"
 else
   echo "FAIL: fingerprints differ"
