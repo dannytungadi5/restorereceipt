@@ -74,7 +74,7 @@ async function main() {
       crash: null,
       mutation: readMutation(),
       checkerSource: "unavailable",
-      sonarqube: { gate: process.env.SONAR_GATE ?? "UNKNOWN", project: "dannytungadi5_restorereceipt" },
+      sonarqube: { gate: readGate(), project: "dannytungadi5_restorereceipt" },
     });
     receipt.decision = "DO NOT RELEASE";
     writeReceipt(runDir, receipt);
@@ -152,7 +152,7 @@ async function main() {
     crash: resumed ? { killedAtChunk: before.killedAtChunk ?? null, resumedFromSuperstep: before.superstep } : null,
     mutation: readMutation(),
     checkerSource: "tirion",
-    sonarqube: { gate: process.env.SONAR_GATE ?? "UNKNOWN", project: "dannytungadi5_restorereceipt" },
+    sonarqube: { gate: readGate(), project: "dannytungadi5_restorereceipt" },
   });
   const path = writeReceipt(runDir, receipt);
   const decision = decide(receipt);
@@ -164,6 +164,20 @@ async function main() {
   console.log(decision);
   for (const line of reasonFor(receipt)) console.log(`- ${line}`);
   process.exit(decision === "SAFE TO RELEASE" ? 0 : 1);
+}
+
+/**
+ * The quality gate on the code that touches data, read fresh each pass so a pass that runs after
+ * the gate goes green records PASSED, and one that ran before it records UNKNOWN. No pretending.
+ */
+function readGate() {
+  try {
+    const v = readFileSync("sonarqube-gate.txt", "utf8").trim();
+    if (v) return v;
+  } catch {
+    /* no file yet */
+  }
+  return process.env.SONAR_GATE ?? "UNKNOWN";
 }
 
 function readControl() {
