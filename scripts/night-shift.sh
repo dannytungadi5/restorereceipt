@@ -33,16 +33,18 @@ while [[ "$(date +%s)" -lt "$END" ]]; do
 
   if [[ $((pass % 2)) -eq 1 ]]; then
     node scripts/plant-corruptions.mjs >> "$LOG" 2>&1
-  else
-    export CLEAN_FIXTURE=1
   fi
 
-  unset CLEAN_FIXTURE
-  # Ask the generator for a fresh checker on every pass.
-  export REGEN_CHECKER=1
+  # The fixture above is already in the state this pass wants, so nothing may plant again.
+  export CLEAN_FIXTURE=1
 
   # A control pass for this seed first, so the fingerprint has something to be compared with.
+  # The generator is asked for a fresh checker for the control, and the run then reuses that
+  # same checker: two checkers written separately can label the same damage differently, and the
+  # fingerprint has to describe the data, not which checker happened to be loaded.
+  export REGEN_CHECKER=1
   RUN_ID="ctrl-$(date +%Y%m%dT%H%M%S)-p${pass}" node src/main.js control >> "$LOG" 2>&1
+  unset REGEN_CHECKER
   RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1
   code=$?
 
