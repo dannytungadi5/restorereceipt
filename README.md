@@ -84,6 +84,9 @@ The generated checker needs one credential in the environment, `MODEL_API_KEY`. 
 at your own copy of the generator, `TIRION_BIN` must be the absolute path to the executable; a bare
 name or a relative path is rejected on purpose.
 
+The workflow checks the installer against a pinned SHA-256 digest before execution. This pins the
+expected bytes; it does not prove publisher authenticity.
+
 ## The fixture and its planted corruptions
 
 `node src/main.js control` generates 40 chunks from seed 1 unless `fixture/data` already exists.
