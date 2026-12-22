@@ -19,6 +19,7 @@ fi
 mkdir -p runs/shift-state
 STATE=runs/shift-state/state.json
 LOG=${NIGHT_SHIFT_LOG:-runs/night-shift.log}
+log_line() { printf '%s\n' "$*" | tee -a "$LOG"; }
 now_epoch=$(date +%s)
 
 if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
@@ -77,7 +78,7 @@ SEGMENT=$((SEGMENT + 1))
 SEGMENT_STARTED=$(date +%s)
 SEGMENT_END=$((SEGMENT_STARTED + SECONDS_TOTAL))
 write_state
-echo "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, next pass ${PASS}" >> "$LOG"
+log_line "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, next pass ${PASS}"
 
 while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   seed=$(( (PASS % 40) + 1 ))
@@ -95,10 +96,10 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
       echo "checkpoint fixture seed does not match shift state; refusing to resume" >&2
       exit 2
     fi
-    echo "$(date -Is) pass ${PASS} seed ${seed} resume ${RUN_ID} from artifact checkpoint" >> "$LOG"
+    log_line "$(date -Is) pass ${PASS} seed ${seed} resume ${RUN_ID} from artifact checkpoint"
   else
     if [[ -n "$ACTIVE_RUN_ID" ]]; then
-      echo "$(date -Is) pass ${PASS} prior attempt had no checkpoint; starting a fresh attempt for the same pass" >> "$LOG"
+      log_line "$(date -Is) pass ${PASS} prior attempt had no checkpoint; starting a fresh attempt for the same pass"
       ACTIVE_RUN_ID=""
     fi
     RUN_ID="${SHIFT_ID}-p${PASS}"
@@ -107,16 +108,16 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
     if [[ -e "runs/$RUN_ID" ]]; then
       RUN_ID="${RUN_ID}-retry-$(date +%H%M%S)"
     fi
-    echo "$(date -Is) pass ${PASS} seed ${seed} start ${RUN_ID}" >> "$LOG"
+    log_line "$(date -Is) pass ${PASS} seed ${seed} start ${RUN_ID}"
     rm -rf fixture/data
-    node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" >> "$LOG" 2>&1
+    node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" 2>&1 | tee -a "$LOG"
     if [[ $((PASS % 2)) -eq 1 ]]; then
-      node scripts/plant-corruptions.mjs >> "$LOG" 2>&1
+      node scripts/plant-corruptions.mjs 2>&1 | tee -a "$LOG"
     fi
     export CLEAN_FIXTURE=1
     # Compare this pass against a control run from the exact same fixture.
     control_exit=0
-    node src/main.js control >> "$LOG" 2>&1 || control_exit=$?
+    node src/main.js control 2>&1 | tee -a "$LOG" || control_exit=$?
     if [[ ! -f runs/control/fingerprint.txt ]]; then
       echo "control run did not produce a fingerprint; leaving shift state for recovery" >&2
       exit 1
@@ -130,22 +131,22 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   run_exit=0
   if [[ "$PASS" -eq 1 ]]; then
     if [[ "$resuming" -eq 1 ]]; then
-      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js resume >> "$LOG" 2>&1 || run_exit=$?
+      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js resume 2>&1 | tee -a "$LOG" || run_exit=$?
     else
-      REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1 || run_exit=$?
+      REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
       unset REGEN_CHECKER
     fi
   elif [[ "$resuming" -eq 1 ]]; then
-    RUN_ID="$RUN_ID" node src/main.js resume >> "$LOG" 2>&1 || run_exit=$?
+    RUN_ID="$RUN_ID" node src/main.js resume 2>&1 | tee -a "$LOG" || run_exit=$?
   else
-    RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1 || run_exit=$?
+    RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
   fi
   if [[ ! -f "runs/$RUN_ID/receipt.json" ]]; then
-    echo "$(date -Is) pass ${PASS} did not finish; checkpoint/state retained for continuation" >> "$LOG"
+    log_line "$(date -Is) pass ${PASS} did not finish; checkpoint/state retained for continuation"
     exit "${run_exit:-1}"
   fi
-  fp=$(node -e "try{const r=require('./runs/${RUN_ID}/receipt.json');console.log(r.decision+' '+r.fingerprint.slice(0,16)+' failed='+r.chunksFailed)}catch(e){console.log('no-receipt')}" 2>/dev/null)
-  echo "$(date -Is) pass ${PASS} seed ${seed} exit ${run_exit} ${fp}" >> "$LOG"
+  fp=$(node -e "try{const r=require('./runs/${RUN_ID}/receipt.json');console.log(r.decision+' fingerprint='+r.fingerprint+' failed='+r.chunksFailed)}catch(e){console.log('no-receipt')}" 2>/dev/null)
+  log_line "$(date -Is) pass ${PASS} seed ${seed} exit ${run_exit} ${fp}"
   ACTIVE_RUN_ID=""
   ACTIVE_SEED=0
   PASS=$((PASS + 1))
@@ -163,4 +164,4 @@ done
 SEGMENT_SECONDS=$(( $(date +%s) - SEGMENT_STARTED ))
 COMPLETED_SECONDS=$((COMPLETED_SECONDS + SEGMENT_SECONDS))
 write_state
-echo "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} end, seconds ${SEGMENT_SECONDS}, completed passes $((PASS - 1)), next pass ${PASS}" >> "$LOG"
+log_line "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} end, seconds ${SEGMENT_SECONDS}, completed passes $((PASS - 1)), next pass ${PASS}"

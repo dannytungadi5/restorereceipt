@@ -38,5 +38,7 @@ export function emptyHead() {
  */
 export function appendToLog(logPath, record) {
   mkdirSync(dirname(logPath), { recursive: true });
-  appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+  const line = `${JSON.stringify(record)}\n`;
+  appendFileSync(logPath, line);
+  process.stdout.write(line);
 }
