@@ -1,59 +1,166 @@
 #!/usr/bin/env bash
-# The night shift: keep proving the restore, pass after pass, for hours.
-#
-#   bash scripts/night-shift.sh [hours]
-#
-# Every pass takes a fresh fixture from the next seed and does the whole job: restore all
-# 40 chunks, verify each one against the manifest, write the receipt. Odd passes have the
-# three planted corruptions, even passes are clean, so the same harness has to say
-# DO NOT RELEASE when the data is damaged and SAFE TO RELEASE when it is not.
-#
-# Everything is appended to runs/night-shift.log with a timestamp, and each pass keeps its
-# own run folder with its log, checkpoint and receipt.
+# Run a bounded unattended shift. CONTINUE_SHIFT=1 resumes from the state artifact written
+# by the prior leg; completed passes are never renumbered or started again.
+set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 HOURS=${1:-6}
-SECONDS_TOTAL=$(awk -v h="$HOURS" 'BEGIN{printf "%d", h*3600}')
-END=$(( $(date +%s) + SECONDS_TOTAL ))
-mkdir -p runs
-LOG=runs/night-shift.log
+CONTINUE_SHIFT=${CONTINUE_SHIFT:-0}
+PASS_INTERVAL_SECONDS=${PASS_INTERVAL_SECONDS:-900}
+SECONDS_TOTAL=$(awk -v h="$HOURS" 'BEGIN{if(h+0<=0) exit 1; printf "%d", h*3600}') || {
+  echo "hours must be positive" >&2
+  exit 2
+}
+if [[ ! "$CONTINUE_SHIFT" =~ ^[01]$ || ! "$PASS_INTERVAL_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "invalid continuation or interval setting" >&2
+  exit 2
+fi
 
-echo "$(date -Is) shift start, ${HOURS}h, pid $$" >> "$LOG"
+mkdir -p runs/shift-state
+STATE=runs/shift-state/state.json
+LOG=${NIGHT_SHIFT_LOG:-runs/night-shift.log}
+now_epoch=$(date +%s)
 
-pass=0
-while [[ "$(date +%s)" -lt "$END" ]]; do
-  pass=$((pass + 1))
-  seed=$(( (pass % 40) + 1 ))
-  RUN_ID="night-$(date +%Y%m%dT%H%M%S)-p${pass}"
+if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
+  if [[ ! -f "$STATE" ]]; then
+    echo "continuation requested but the shift state artifact is missing" >&2
+    exit 2
+  fi
+  mapfile -t values < <(node - "$STATE" <<'NODE'
+const fs = require('node:fs');
+const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (s.schema !== 1 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1) throw new Error('invalid shift state');
+for (const value of [s.shiftId, s.startedAt, s.nextPass, s.activeRunId ?? '', s.activeSeed ?? '', s.completedSeconds ?? 0, s.segment ?? 0]) console.log(value);
+NODE
+  )
+  SHIFT_ID=${values[0]}
+  SHIFT_STARTED_AT=${values[1]}
+  PASS=${values[2]}
+  ACTIVE_RUN_ID=${values[3]}
+  ACTIVE_SEED=${values[4]}
+  COMPLETED_SECONDS=${values[5]}
+  SEGMENT=${values[6]}
+else
+  SHIFT_ID="night-$(date +%Y%m%dT%H%M%S)-$$"
+  SHIFT_STARTED_AT=$(date -Is)
+  PASS=1
+  ACTIVE_RUN_ID=""
+  ACTIVE_SEED=0
+  COMPLETED_SECONDS=0
+  SEGMENT=0
+fi
 
-  echo "$(date -Is) pass ${pass} seed ${seed} start" >> "$LOG"
+write_state() {
+  SHIFT_STATE="$STATE" SHIFT_ID="$SHIFT_ID" SHIFT_STARTED_AT="$SHIFT_STARTED_AT" \
+    NEXT_PASS="$PASS" ACTIVE_RUN_ID="$ACTIVE_RUN_ID" ACTIVE_SEED="$ACTIVE_SEED" \
+    COMPLETED_SECONDS="$COMPLETED_SECONDS" SEGMENT="$SEGMENT" node <<'NODE'
+const fs = require('node:fs');
+const path = process.env.SHIFT_STATE;
+const value = {
+  schema: 1,
+  shiftId: process.env.SHIFT_ID,
+  startedAt: process.env.SHIFT_STARTED_AT,
+  nextPass: Number(process.env.NEXT_PASS),
+  activeRunId: process.env.ACTIVE_RUN_ID || null,
+  activeSeed: Number(process.env.ACTIVE_SEED),
+  completedSeconds: Number(process.env.COMPLETED_SECONDS),
+  segment: Number(process.env.SEGMENT),
+  updatedAt: new Date().toISOString(),
+};
+const temporary = `${path}.tmp`;
+fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
+fs.renameSync(temporary, path);
+NODE
+}
 
-  rm -rf fixture/data
-  node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" >> "$LOG" 2>&1
+SEGMENT=$((SEGMENT + 1))
+SEGMENT_STARTED=$(date +%s)
+SEGMENT_END=$((SEGMENT_STARTED + SECONDS_TOTAL))
+write_state
+echo "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, next pass ${PASS}" >> "$LOG"
 
-  if [[ $((pass % 2)) -eq 1 ]]; then
-    node scripts/plant-corruptions.mjs >> "$LOG" 2>&1
+while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
+  seed=$(( (PASS % 40) + 1 ))
+  resuming=0
+
+  if [[ -n "$ACTIVE_RUN_ID" && -f "runs/$ACTIVE_RUN_ID/checkpoint.json" ]]; then
+    resuming=1
+    RUN_ID="$ACTIVE_RUN_ID"
+    if [[ ! -f fixture/data/manifest.json ]]; then
+      echo "checkpoint exists but the fixture artifact is missing; refusing to resume" >&2
+      exit 2
+    fi
+    saved_seed=$(node -e 'const m=require("node:fs").readFileSync("fixture/data/manifest.json","utf8");console.log(JSON.parse(m).seed)')
+    if [[ "$saved_seed" != "$ACTIVE_SEED" ]]; then
+      echo "checkpoint fixture seed does not match shift state; refusing to resume" >&2
+      exit 2
+    fi
+    echo "$(date -Is) pass ${PASS} seed ${seed} resume ${RUN_ID} from artifact checkpoint" >> "$LOG"
+  else
+    if [[ -n "$ACTIVE_RUN_ID" ]]; then
+      echo "$(date -Is) pass ${PASS} prior attempt had no checkpoint; starting a fresh attempt for the same pass" >> "$LOG"
+      ACTIVE_RUN_ID=""
+    fi
+    RUN_ID="${SHIFT_ID}-p${PASS}"
+    # If an earlier attempt stopped before its first durable checkpoint, start in a fresh
+    # run folder to avoid inheriting an incomplete tool-journal claim.
+    if [[ -e "runs/$RUN_ID" ]]; then
+      RUN_ID="${RUN_ID}-retry-$(date +%H%M%S)"
+    fi
+    echo "$(date -Is) pass ${PASS} seed ${seed} start ${RUN_ID}" >> "$LOG"
+    rm -rf fixture/data
+    node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" >> "$LOG" 2>&1
+    if [[ $((PASS % 2)) -eq 1 ]]; then
+      node scripts/plant-corruptions.mjs >> "$LOG" 2>&1
+    fi
+    export CLEAN_FIXTURE=1
+    # Compare this pass against a control run from the exact same fixture.
+    control_exit=0
+    node src/main.js control >> "$LOG" 2>&1 || control_exit=$?
+    if [[ ! -f runs/control/fingerprint.txt ]]; then
+      echo "control run did not produce a fingerprint; leaving shift state for recovery" >&2
+      exit 1
+    fi
+    ACTIVE_RUN_ID="$RUN_ID"
+    ACTIVE_SEED="$seed"
+    write_state
   fi
 
-  # The fixture above is already in the state this pass wants, so nothing may plant again.
   export CLEAN_FIXTURE=1
-
-  # A control pass for this seed first, so the fingerprint has something to be compared with.
-  # The generator is asked for a fresh checker for the control, and the run then reuses that
-  # same checker: two checkers written separately can label the same damage differently, and the
-  # fingerprint has to describe the data, not which checker happened to be loaded.
-  export REGEN_CHECKER=1
-  RUN_ID="ctrl-$(date +%Y%m%dT%H%M%S)-p${pass}" node src/main.js control >> "$LOG" 2>&1
-  unset REGEN_CHECKER
-  RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1
-  code=$?
-
+  run_exit=0
+  if [[ "$PASS" -eq 1 ]]; then
+    if [[ "$resuming" -eq 1 ]]; then
+      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js resume >> "$LOG" 2>&1 || run_exit=$?
+    else
+      REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1 || run_exit=$?
+      unset REGEN_CHECKER
+    fi
+  elif [[ "$resuming" -eq 1 ]]; then
+    RUN_ID="$RUN_ID" node src/main.js resume >> "$LOG" 2>&1 || run_exit=$?
+  else
+    RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1 || run_exit=$?
+  fi
+  if [[ ! -f "runs/$RUN_ID/receipt.json" ]]; then
+    echo "$(date -Is) pass ${PASS} did not finish; checkpoint/state retained for continuation" >> "$LOG"
+    exit "${run_exit:-1}"
+  fi
   fp=$(node -e "try{const r=require('./runs/${RUN_ID}/receipt.json');console.log(r.decision+' '+r.fingerprint.slice(0,16)+' failed='+r.chunksFailed)}catch(e){console.log('no-receipt')}" 2>/dev/null)
-  echo "$(date -Is) pass ${pass} seed ${seed} exit ${code} ${fp}" >> "$LOG"
+  echo "$(date -Is) pass ${PASS} seed ${seed} exit ${run_exit} ${fp}" >> "$LOG"
+  ACTIVE_RUN_ID=""
+  ACTIVE_SEED=0
+  PASS=$((PASS + 1))
+  write_state
 
-  # A short pause so the log reads like a schedule rather than a spin, and so the machine
-  # is not pinned at 100% for six hours.
-  sleep 20
+  now_epoch=$(date +%s)
+  remaining=$((SEGMENT_END - now_epoch))
+  if [[ "$remaining" -gt 0 && "$PASS_INTERVAL_SECONDS" -gt 0 ]]; then
+    delay=$PASS_INTERVAL_SECONDS
+    if [[ "$delay" -gt "$remaining" ]]; then delay=$remaining; fi
+    sleep "$delay"
+  fi
 done
 
-echo "$(date -Is) shift end after ${pass} passes" >> "$LOG"
+SEGMENT_SECONDS=$(( $(date +%s) - SEGMENT_STARTED ))
+COMPLETED_SECONDS=$((COMPLETED_SECONDS + SEGMENT_SECONDS))
+write_state
+echo "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} end, seconds ${SEGMENT_SECONDS}, completed passes $((PASS - 1)), next pass ${PASS}" >> "$LOG"

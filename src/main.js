@@ -16,6 +16,7 @@ import { makeFixture } from "./fixture.js";
 import { appendToLog, fingerprint } from "./fingerprint.js";
 import { buildReceipt, decide, reasonFor, writeReceipt } from "./receipt.js";
 import { getChecker } from "./tirion.js";
+import { readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
 
 const cmd = process.argv[2] ?? "run";
 const dataDir = "fixture/data";
@@ -50,7 +51,22 @@ async function main() {
   const targetDir = join(runDir, "target");
   mkdirSync(targetDir, { recursive: true });
 
-  const check = await getChecker(join(runDir, "tirion-calls.jsonl"));
+  let sonarqube;
+  try {
+    sonarqube = await readSonarSnapshot();
+  } catch {
+    console.error("Sonar quality-gate evidence unavailable; the receipt will fail closed.");
+    sonarqube = unavailableSonarSnapshot();
+  }
+  if (cmd === "preflight") {
+    console.log(JSON.stringify({ gate: sonarqube.gate, issueCount: sonarqube.issuesTotal, evidenceHash: sonarqube.evidenceHash }));
+    process.exit(sonarqube.gate === "PASSED" && sonarqube.issuesTotal !== null ? 0 : 2);
+  }
+  if (process.env.REQUIRE_SONAR_GATE === "1" && sonarqube.gate !== "PASSED") {
+    console.error(`Sonar quality gate is ${sonarqube.gate}; refusing to start the run.`);
+    process.exit(2);
+  }
+  const check = await getChecker(join(runDir, "tirion-calls.jsonl"), sonarqube);
   appendToLog(logPath, {
     ts: new Date().toISOString(),
     phase: "start",
@@ -58,6 +74,9 @@ async function main() {
     command: cmd,
     chunks: manifest.chunks,
     checker: check ? "tirion" : "unavailable",
+    sonarGate: sonarqube.gate,
+    sonarEvidenceHash: sonarqube.evidenceHash,
+    sonarIssueCount: sonarqube.issuesTotal,
   });
 
   if (!check) {
@@ -74,7 +93,8 @@ async function main() {
       crash: null,
       mutation: readMutation(),
       checkerSource: "unavailable",
-      sonarqube: { gate: readGate(), project: "dannytungadi5_restorereceipt" },
+      sonarqube,
+      agentWorkflow: readAgentWorkflow(logPath),
     });
     receipt.decision = "DO NOT RELEASE";
     writeReceipt(runDir, receipt);
@@ -91,6 +111,8 @@ async function main() {
     check,
     logPath,
     checkpointPath,
+    sonarqube,
+    enableAgents: process.env.ENABLE_CREW_AGENTS === "1",
   });
 
   const resumed = cmd === "resume";
@@ -99,7 +121,8 @@ async function main() {
     process.exit(2);
   }
 
-  const before = resumed ? JSON.parse(readFileSync(checkpointPath, "utf8")).checkpoint : null;
+  const saved = resumed ? JSON.parse(readFileSync(checkpointPath, "utf8")) : null;
+  const before = saved?.checkpoint ?? null;
   if (resumed) {
     // The run log is the record: replay it so the chain and the done set continue where they stopped.
     const { chainStep } = await import("./fingerprint.js");
@@ -113,7 +136,7 @@ async function main() {
       }
     }
     appendToLog(logPath, { ts: new Date().toISOString(), phase: "resume", fromSuperstep: before.superstep, next: before.nextNodeIds });
-    await runner.resume(workflow, { input: before.state.input ?? { startedAt } }, { checkpoint: before });
+    await runner.resume(workflow, { input: before.state.input ?? { startedAt } }, { checkpoint: before, runId: saved.workflowRunId });
   } else {
     const out = await runner.run(workflow, { input: { startedAt } });
     if (out && out.status && out.status !== "succeeded") {
@@ -152,7 +175,8 @@ async function main() {
     crash: resumed ? { killedAtChunk: before.killedAtChunk ?? null, resumedFromSuperstep: before.superstep } : null,
     mutation: readMutation(),
     checkerSource: "tirion",
-    sonarqube: { gate: readGate(), project: "dannytungadi5_restorereceipt" },
+    sonarqube,
+    agentWorkflow: readAgentWorkflow(logPath),
   });
   const path = writeReceipt(runDir, receipt);
   const decision = decide(receipt);
@@ -166,18 +190,22 @@ async function main() {
   process.exit(decision === "SAFE TO RELEASE" ? 0 : 1);
 }
 
-/**
- * The quality gate on the code that touches data, read fresh each pass so a pass that runs after
- * the gate goes green records PASSED, and one that ran before it records UNKNOWN. No pretending.
- */
-function readGate() {
+/* Sonar state is fetched live for each run. No file or environment override can make a failed gate look green. */
+function readAgentWorkflow(path) {
+  const expected = ["sonar_audit", "tirion_handoff", "receipt_handoff"];
+  const records = [];
   try {
-    const v = readFileSync("sonarqube-gate.txt", "utf8").trim();
-    if (v) return v;
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const item = JSON.parse(line);
+      if (item.phase === "agent-handoff") records.push({ role: item.role, to: item.to, status: item.status });
+    }
   } catch {
-    /* no file yet */
+    /* absent or partial evidence stays incomplete */
   }
-  return process.env.SONAR_GATE ?? "UNKNOWN";
+  const roles = [...new Set(records.map((item) => item.role))];
+  const complete = expected.every((role) => records.some((item) => item.role === role && item.status === "succeeded"));
+  return { enabled: process.env.ENABLE_CREW_AGENTS === "1", complete, roles, handoffs: records };
 }
 
 function readControl() {
