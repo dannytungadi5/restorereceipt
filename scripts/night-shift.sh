@@ -38,22 +38,26 @@ while [[ "$(date +%s)" -lt "$END" ]]; do
   # The fixture above is already in the state this pass wants, so nothing may plant again.
   export CLEAN_FIXTURE=1
 
-  # A control pass for this seed first, so the fingerprint has something to be compared with.
-  # The generator is asked for a fresh checker for the control, and the run then reuses that
-  # same checker: two checkers written separately can label the same damage differently, and the
-  # fingerprint has to describe the data, not which checker happened to be loaded.
-  export REGEN_CHECKER=1
+  # Generate the checker once per shift; later passes reuse its validated implementation.
+  if [[ "$pass" -eq 1 ]]; then
+    export REGEN_CHECKER=1
+  else
+    unset REGEN_CHECKER
+  fi
   RUN_ID="ctrl-$(date +%Y%m%dT%H%M%S)-p${pass}" node src/main.js control >> "$LOG" 2>&1
   unset REGEN_CHECKER
-  RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1
+  if [[ "$pass" -eq 1 ]]; then
+    ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1
+  else
+    RUN_ID="$RUN_ID" node src/main.js run >> "$LOG" 2>&1
+  fi
   code=$?
 
   fp=$(node -e "try{const r=require('./runs/${RUN_ID}/receipt.json');console.log(r.decision+' '+r.fingerprint.slice(0,16)+' failed='+r.chunksFailed)}catch(e){console.log('no-receipt')}" 2>/dev/null)
   echo "$(date -Is) pass ${pass} seed ${seed} exit ${code} ${fp}" >> "$LOG"
 
-  # A short pause so the log reads like a schedule rather than a spin, and so the machine
-  # is not pinned at 100% for six hours.
-  sleep 20
+  # Keep a useful interval between passes; do not regenerate fixtures or spend a new model call each pass.
+  sleep 900
 done
 
 echo "$(date -Is) shift end after ${pass} passes" >> "$LOG"
