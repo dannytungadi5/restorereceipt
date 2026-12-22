@@ -1,0 +1,92 @@
+/**
+ * The mutation set: corruptions the harness has never seen.
+ *
+ * The three planted corruptions in fixture/data are the demo. This builds a second fixture
+ * from a different seed, breaks a set of chunks in ways the demo never used, and asks the
+ * same checker to judge them. A checker tuned to the demo scores badly here; one that
+ * actually compares against the backup's record catches every case.
+ *
+ *   node scripts/mutation-check.js
+ */
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { makeFixture } from "../src/fixture.js";
+import { getChecker } from "../src/tirion.js";
+import { verifyChunk } from "../src/verify.js";
+
+const work = "runs/mutation";
+const dataDir = join(work, "data");
+const targetDir = join(work, "target");
+rmSync(work, { recursive: true, force: true });
+mkdirSync(work, { recursive: true });
+mkdirSync(targetDir, { recursive: true });
+
+const manifest = await makeFixture({ seed: 7, chunks: 24, outDir: dataDir });
+
+/** Deterministic picker so the set is reproducible but unrelated to the demo set. */
+let s = 20261222;
+const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+
+const kinds = ["object-payload", "empty-array", "duplicate-rows", "value-drift", "truncated-rows"];
+const cases = [];
+const used = new Set();
+
+for (let i = 0; i < 12; i += 1) {
+  let entry;
+  do {
+    entry = manifest.entries[Math.floor(rnd() * manifest.entries.length)];
+  } while (used.has(entry.id));
+  used.add(entry.id);
+  const kind = kinds[i % kinds.length];
+  const file = join(dataDir, entry.file);
+  const { gunzipSync } = await import("node:zlib");
+  const rows = JSON.parse(gunzipSync(readFileSync(file)).toString("utf8"));
+  const good = rows;
+
+  if (kind === "object-payload") writeFileSync(file, gzipSync(Buffer.from(JSON.stringify({ broken: true }))));
+  if (kind === "empty-array") writeFileSync(file, gzipSync(Buffer.from(JSON.stringify([]))));
+  if (kind === "duplicate-rows") writeFileSync(file, gzipSync(Buffer.from(JSON.stringify([...rows, ...rows]))));
+  if (kind === "value-drift") {
+    const copy = rows.map((r) => ({ ...r }));
+    copy[copy.length - 1].amount = Number(copy[copy.length - 1].amount) + 1;
+    writeFileSync(file, gzipSync(Buffer.from(JSON.stringify(copy))));
+  }
+  if (kind === "truncated-rows") writeFileSync(file, gzipSync(Buffer.from(JSON.stringify(rows.slice(0, 1)))));
+
+  cases.push({ entry, kind, originalRows: good.length });
+}
+
+const logPath = join(work, "tirion-calls.jsonl");
+const check = await getChecker(logPath);
+if (!check) {
+  const out = { total: cases.length, caught: 0, checker: "unavailable" };
+  writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
+  console.log(JSON.stringify(out));
+  process.exit(1);
+}
+
+let caught = 0;
+const detail = [];
+for (const { entry, kind } of cases) {
+  // Restore the mutated chunk the same way the crew would, then judge it.
+  const { restoreChunk } = await import("../src/restore.js");
+  restoreChunk({ entry, runId: "mutation", dataDir, targetDir, doneSet: new Set() });
+  const result = verifyChunk({ entry, targetDir, check });
+  const hit = result.status !== "ok";
+  if (hit) caught += 1;
+  detail.push({ chunk: entry.id, kind, status: result.status, caught: hit });
+}
+
+const out = {
+  total: cases.length,
+  caught,
+  checker: "tirion",
+  set: createHash("sha256").update(JSON.stringify(detail)).digest("hex").slice(0, 16),
+  detail,
+};
+writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
+console.log(`mutation set: caught ${caught}/${cases.length}`);
+for (const d of detail) console.log(`  chunk ${d.chunk} ${d.kind} -> ${d.status} ${d.caught ? "caught" : "MISSED"}`);
+process.exit(caught === cases.length ? 0 : 1);
