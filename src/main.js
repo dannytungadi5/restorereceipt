@@ -80,30 +80,25 @@ async function main() {
   });
 
   if (!check) {
-    // No checker means no verification, which means no release decision. Never a silent pass.
-    const receipt = buildReceipt({
-      runId,
-      startedAt,
-      endedAt: new Date().toISOString(),
-      chunksTotal: manifest.chunks,
-      results: [],
-      rtoSeconds: 0,
-      fingerprint: "",
-      controlFingerprint: readControl(),
-      crash: null,
-      mutation: readMutation(),
-      checkerSource: "unavailable",
-      sonarqube,
-      agentWorkflow: readAgentWorkflow(logPath),
-    });
-    receipt.decision = "DO NOT RELEASE";
-    writeReceipt(runDir, receipt);
-    console.log("DO NOT RELEASE");
-    console.log("- no verification checker: the coding agent could not produce one that passed validation");
+    // Never write a receipt without verified results for every manifest chunk.
+    appendToLog(logPath, { ts: new Date().toISOString(), phase: "refusal", reason: "checker unavailable; no receipt written" });
+    console.error("DO NOT RELEASE");
+    console.error("No verification checker is available; no receipt was written because no chunks were verified.");
     process.exit(1);
   }
 
-  const { workflow, runner, state } = buildCrew({
+  const resumed = cmd === "resume";
+  if (resumed && !existsSync(checkpointPath)) {
+    throw new Error("continuation requested but the checkpoint artifact is missing");
+  }
+
+  const saved = resumed ? JSON.parse(readFileSync(checkpointPath, "utf8")) : null;
+  if (resumed && (!saved?.checkpoint || typeof saved.workflowRunId !== "string")) {
+    throw new Error("invalid saved checkpoint; refusing to resume");
+  }
+  const before = saved?.checkpoint ?? null;
+  const checkpointPlan = resumed ? validateCheckpointPlan(saved?.plan, manifest) : { kind: "full" };
+  let crew = buildCrew({
     manifest,
     runId,
     dataDir,
@@ -113,36 +108,103 @@ async function main() {
     checkpointPath,
     sonarqube,
     enableAgents: process.env.ENABLE_CREW_AGENTS === "1",
+    checkpointPlan,
   });
+  const state = crew.state;
+  const workflowInput = before?.state?.input ?? { startedAt };
 
-  const resumed = cmd === "resume";
-  if (resumed && !existsSync(checkpointPath)) {
-    console.error("no checkpoint to resume from");
-    process.exit(2);
-  }
-
-  const saved = resumed ? JSON.parse(readFileSync(checkpointPath, "utf8")) : null;
-  const before = saved?.checkpoint ?? null;
   if (resumed) {
-    // The run log is the record: replay it so the chain and the done set continue where they stopped.
+    // The append-only log is the record of completed side effects. Replay it before resuming so
+    // a stale/short Omega frontier can be completed without repeating prior chunk work.
     const { chainStep } = await import("./fingerprint.js");
     for (const line of readFileSync(logPath, "utf8").split("\n")) {
       if (!line.trim()) continue;
       const rec = JSON.parse(line);
       if (rec.phase === "restore") state.doneSet.add(rec.chunkId);
       if (rec.phase === "verify") {
+        state.verifiedSet.add(rec.chunkId);
         state.results.push({ chunk: rec.chunkId, table: rec.table, status: rec.status, digest: rec.digest, rows: null });
         state.head = chainStep(state.head, { chunkId: rec.chunkId, digest: rec.digest, status: rec.status });
       }
     }
-    appendToLog(logPath, { ts: new Date().toISOString(), phase: "resume", fromSuperstep: before.superstep, next: before.nextNodeIds });
-    await runner.resume(workflow, { input: before.state.input ?? { startedAt } }, { checkpoint: before, runId: saved.workflowRunId });
-  } else {
-    const out = await runner.run(workflow, { input: { startedAt } });
-    if (out && out.status && out.status !== "succeeded") {
-      console.error("workflow status:", out.status, JSON.stringify(out.error ?? out.reason ?? "").slice(0, 500));
-      appendToLog(logPath, { ts: new Date().toISOString(), phase: "workflow", status: out.status, error: String(out.error ?? "") });
+    appendToLog(logPath, {
+      ts: new Date().toISOString(),
+      phase: "resume",
+      fromSuperstep: before?.superstep ?? null,
+      next: before?.nextNodeIds ?? [],
+      plan: checkpointPlan.kind,
+    });
+  }
+
+  let finalOutput;
+  let executionError = null;
+  try {
+    finalOutput = resumed
+      ? await crew.runner.resume(crew.workflow, { input: workflowInput }, { checkpoint: before, runId: saved.workflowRunId })
+      : await crew.runner.run(crew.workflow, { input: workflowInput });
+  } catch (err) {
+    executionError = err;
+  }
+  if (executionError || (finalOutput?.status && finalOutput.status !== "succeeded")) {
+    appendToLog(logPath, {
+      ts: new Date().toISOString(),
+      phase: "workflow",
+      status: executionError ? "error" : finalOutput.status,
+      errorName: executionError?.name ?? null,
+    });
+  }
+
+  let recoveryAttempt = checkpointPlan.kind === "recovery" ? checkpointPlan.attempt : 0;
+  const maxRecoveryAttempts = 3;
+  while (missingVerificationIds(manifest, state).length > 0 && recoveryAttempt < maxRecoveryAttempts) {
+    const recoveryPlan = makeRecoveryPlan(manifest, state, recoveryAttempt + 1);
+    appendToLog(logPath, {
+      ts: new Date().toISOString(),
+      phase: "resume-recovery",
+      attempt: recoveryPlan.attempt,
+      verifyIds: recoveryPlan.verifyIds,
+      restoreIds: recoveryPlan.restoreIds,
+    });
+    crew = buildCrew({
+      manifest,
+      runId,
+      dataDir,
+      targetDir,
+      check,
+      logPath,
+      checkpointPath,
+      sonarqube,
+      enableAgents: false,
+      checkpointPlan: recoveryPlan,
+      state,
+    });
+    executionError = null;
+    try {
+      finalOutput = await crew.runner.run(crew.workflow, { input: workflowInput });
+    } catch (err) {
+      executionError = err;
     }
+    recoveryAttempt = recoveryPlan.attempt;
+    if (executionError || (finalOutput?.status && finalOutput.status !== "succeeded")) {
+      appendToLog(logPath, {
+        ts: new Date().toISOString(),
+        phase: "workflow-recovery",
+        attempt: recoveryAttempt,
+        status: executionError ? "error" : finalOutput.status,
+        errorName: executionError?.name ?? null,
+      });
+    }
+  }
+
+  const missing = missingVerificationIds(manifest, state);
+  if (missing.length > 0) {
+    throw new Error(`refusing to write a receipt; verification is missing for chunks: ${missing.join(", ")}`);
+  }
+  if (executionError) {
+    throw new Error(`refusing to write a receipt; workflow execution ended with ${executionError.name ?? "an error"}`);
+  }
+  if (finalOutput?.status && finalOutput.status !== "succeeded") {
+    throw new Error(`refusing to write a receipt; workflow status is ${finalOutput.status}`);
   }
 
   const endedAt = new Date().toISOString();
@@ -153,6 +215,7 @@ async function main() {
   const byChunk = new Map();
   for (const r of state.results) byChunk.set(r.chunk, r);
   const ordered = [...byChunk.values()].sort((a, b) => a.chunk - b.chunk);
+  assertCompleteVerification(ordered, manifest);
   let head = chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" });
   for (const r of ordered) head = chainStep(head, { chunkId: r.chunk, digest: r.digest, status: r.status });
   state.head = head;
@@ -188,6 +251,52 @@ async function main() {
   console.log(decision);
   for (const line of reasonFor(receipt)) console.log(`- ${line}`);
   process.exit(decision === "SAFE TO RELEASE" ? 0 : 1);
+}
+
+function assertCompleteVerification(results, manifest) {
+  const expected = manifest.chunks;
+  const actualIds = new Set(results.map((result) => Number(result.chunk)));
+  const missingIds = manifest.entries.filter((entry) => !actualIds.has(entry.id)).map((entry) => entry.id);
+  if (manifest.entries.length !== expected || results.length !== expected || actualIds.size !== expected || missingIds.length > 0) {
+    throw new Error(`refusing to write a receipt; verified ${actualIds.size} of ${expected} chunks${missingIds.length ? `; missing ${missingIds.join(", ")}` : ""}`);
+  }
+}
+
+function missingVerificationIds(manifest, state) {
+  const verified = state.verifiedSet instanceof Set
+    ? state.verifiedSet
+    : new Set(state.results.map((result) => Number(result.chunk)));
+  return manifest.entries.filter((entry) => !verified.has(entry.id)).map((entry) => entry.id);
+}
+
+function makeRecoveryPlan(manifest, state, attempt) {
+  const verifyIds = missingVerificationIds(manifest, state);
+  if (verifyIds.length === 0) throw new Error("cannot create an empty recovery workflow");
+  return {
+    kind: "recovery",
+    attempt,
+    verifyIds,
+    restoreIds: verifyIds.filter((chunkId) => !state.doneSet.has(chunkId)),
+  };
+}
+
+function validateCheckpointPlan(plan, manifest) {
+  if (plan === undefined || plan === null) return { kind: "full" };
+  if (plan.kind === "full") return { kind: "full" };
+  if (plan.kind !== "recovery" || !Number.isInteger(plan.attempt) || plan.attempt < 1 || plan.attempt > 3 ||
+      !Array.isArray(plan.verifyIds) || plan.verifyIds.length === 0 || !Array.isArray(plan.restoreIds)) {
+    throw new Error("invalid saved continuation plan; refusing to resume");
+  }
+  const manifestIds = new Set(manifest.entries.map((entry) => entry.id));
+  const verifyIds = plan.verifyIds;
+  const restoreIds = plan.restoreIds;
+  if (verifyIds.some((id) => !Number.isInteger(id) || !manifestIds.has(id)) ||
+      new Set(verifyIds).size !== verifyIds.length ||
+      restoreIds.some((id) => !verifyIds.includes(id)) ||
+      new Set(restoreIds).size !== restoreIds.length) {
+    throw new Error("saved continuation plan contains invalid chunk ids; refusing to resume");
+  }
+  return { kind: "recovery", attempt: plan.attempt, verifyIds: [...verifyIds], restoreIds: [...restoreIds] };
 }
 
 /* Sonar state is fetched live for each run. No file or environment override can make a failed gate look green. */

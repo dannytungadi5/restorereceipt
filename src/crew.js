@@ -1,10 +1,7 @@
 /**
- * The crew: three roles wired as one Omega workflow.
- *
- * The Restorer restores one chunk per step, the Verifier judges that chunk before the next
- * one starts, and the Scribe writes the morning report from what the two of them recorded.
- * Omega checkpoints the workflow after every superstep, so a chunk that is finished stays
- * finished when the process dies, and the hash chain in the log carries the same evidence.
+ * RestoreReceipt uses an Omega workflow with chunk restore and verification tools plus three
+ * registered handoff agents for the live quality-gate summary. The main process writes the
+ * machine-readable receipt from verified tool results and the workflow log.
  */
 import {
   AgentWorkflowRunner,
@@ -34,14 +31,16 @@ import { verifyChunk } from "./verify.js";
  *   check: (restored: object, entry: object) => string,
  *   logPath: string, checkpointPath: string,
  *   sonarqube?: object, enableAgents?: boolean, modelProvider?: object,
+ *   state?: object, checkpointPlan?: {kind:string,attempt?:number,verifyIds?:number[],restoreIds?:number[]},
  * }} opts
  */
-export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath, checkpointPath, sonarqube, enableAgents = false, modelProvider }) {
+export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath, checkpointPath, sonarqube, enableAgents = false, modelProvider, state: suppliedState, checkpointPlan = { kind: "full" } }) {
   process.env.OMEGA_TOOL_JOURNAL_DIR = join(dirname(checkpointPath), "tool-journal");
-  const state = {
+  const state = suppliedState ?? {
     head: chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" }),
     results: /** @type {Array<{chunk:number,table:string,status:string,digest:string,rows:number|null}>} */ ([]),
     doneSet: new Set(),
+    verifiedSet: new Set(),
     currentChunk: 0,
   };
 
@@ -56,7 +55,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       const done = [];
       for (let chunkId = from; chunkId <= to; chunkId += 1) {
         const entry = byId.get(chunkId);
-        if (!entry) continue;
+        if (!entry || state.doneSet.has(chunkId)) continue;
         const out = restoreChunk({ entry, runId, dataDir, targetDir, doneSet: state.doneSet });
         state.doneSet.add(chunkId);
         state.currentChunk = chunkId;
@@ -82,8 +81,9 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       const verdicts = [];
       for (let chunkId = from; chunkId <= to; chunkId += 1) {
         const entry = byId.get(chunkId);
-        if (!entry) continue;
+        if (!entry || state.verifiedSet.has(chunkId)) continue;
         const result = verifyChunk({ entry, targetDir, check });
+        state.verifiedSet.add(chunkId);
         state.results.push(result);
         state.head = chainStep(state.head, { chunkId, digest: result.digest, status: result.status });
         appendToLog(logPath, {
@@ -104,8 +104,8 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
   // Chunks are worked in batches so the graph stays small; each chunk still gets its own
   // log line, its own hash-chain step and its own entry in the receipt.
   const BATCH = 5;
-  const ids = manifest.entries.map((e) => e.id);
   const agentModel = "shift-model";
+  const useAgents = enableAgents && checkpointPlan.kind !== "recovery";
   const agents = [
     {
       id: "sonar-auditor",
@@ -121,7 +121,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       id: "tirion-coordinator",
       name: "Checker coordinator",
       description: "Carries quality-gate evidence into the checker work and receipt.",
-      instructions: "Keep the prior quality-gate report factual and concise. State that its structured Sonar evidence was supplied to checker generation, and preserve the evidence hash and finding keys. Do not invent a fix or a pass.",
+      instructions: "Carry forward the prior auditor summary and preserve the supplied evidence keys. Do not claim an effect on checker generation, invent a fix, or claim a pass.",
       model: agentModel,
       outputTruncation: 512,
       temperature: 0,
@@ -143,7 +143,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
   let provider;
   if (modelProvider) {
     provider = modelProvider;
-  } else if (enableAgents) {
+  } else if (useAgents) {
     const { MODEL_API_KEY, MODEL_ID, MODEL_BASE_URL } = process.env;
     if (!MODEL_API_KEY || !MODEL_ID || !MODEL_BASE_URL) {
       throw new Error("model settings are unavailable for the registered workflow roles");
@@ -162,21 +162,34 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
   }
 
   /** @type {OmegaWorkflowStep[]} */
+  const ids = checkpointPlan.kind === "recovery"
+    ? checkpointPlan.verifyIds
+    : manifest.entries.map((e) => e.id);
   const steps = [inputStep()];
-  if (enableAgents) {
+  if (useAgents) {
     steps.push(
       agentStep("sonar_audit", agents[0], { input: JSON.stringify(sonarqube ?? { gate: "UNKNOWN" }) }),
       agentStep("tirion_handoff", agents[1], { inputFrom: "nodes.sonar_audit.content" }),
     );
   }
-  for (let i = 0; i < ids.length; i += BATCH) {
-    const from = ids[i];
-    const to = ids[Math.min(i + BATCH, ids.length) - 1];
-    steps.push(toolStep(`restore_batch_${i / BATCH}`, "restore_chunk", { arguments: { from, to } }));
-    steps.push(toolStep(`verify_batch_${i / BATCH}`, "verify_chunk", { arguments: { from, to } }));
+  if (checkpointPlan.kind === "recovery") {
+    const restoreIds = new Set(checkpointPlan.restoreIds);
+    for (const chunkId of ids) {
+      if (restoreIds.has(chunkId)) {
+        steps.push(toolStep(`restore_remaining_${chunkId}`, "restore_chunk", { arguments: { from: chunkId, to: chunkId } }));
+      }
+      steps.push(toolStep(`verify_remaining_${chunkId}`, "verify_chunk", { arguments: { from: chunkId, to: chunkId } }));
+    }
+  } else {
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const from = ids[i];
+      const to = ids[Math.min(i + BATCH, ids.length) - 1];
+      steps.push(toolStep(`restore_batch_${i / BATCH}`, "restore_chunk", { arguments: { from, to } }));
+      steps.push(toolStep(`verify_batch_${i / BATCH}`, "verify_chunk", { arguments: { from, to } }));
+    }
   }
   const lastBatch = Math.ceil(ids.length / BATCH) - 1;
-  if (enableAgents) {
+  if (useAgents) {
     steps.push(agentStep("receipt_handoff", agents[2], {
       input: {
         sonarqube: JSON.stringify(sonarqube ?? { gate: "UNKNOWN" }),
@@ -185,9 +198,15 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       },
     }));
   }
-  steps.push(outputStep("final", { inputFrom: enableAgents ? "nodes.receipt_handoff.content" : `nodes.verify_batch_${lastBatch}.content` }));
+  const finalInput = useAgents
+    ? "nodes.receipt_handoff.content"
+    : checkpointPlan.kind === "recovery"
+      ? `nodes.verify_remaining_${ids.at(-1)}.content`
+      : `nodes.verify_batch_${lastBatch}.content`;
+  steps.push(outputStep("final", { inputFrom: finalInput }));
 
-  const workflow = defineWorkflow({ id: `restorereceipt-${runId}`, name: "Restore receipt", steps }).workflow;
+  const recoverySuffix = checkpointPlan.kind === "recovery" ? `-recovery-${checkpointPlan.attempt}` : "";
+  const workflow = defineWorkflow({ id: `restorereceipt-${runId}${recoverySuffix}`, name: "Restore receipt", steps }).workflow;
 
   const onEvent = async (event) => {
     if (event.kind === "workflow.step.finished" && ["sonar_audit", "tirion_handoff", "receipt_handoff"].includes(event.nodeId ?? "")) {
@@ -204,7 +223,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       });
     }
     if (event.kind !== "workflow.checkpointed") return;
-    writeFileSync(`${checkpointPath}.tmp`, JSON.stringify({ workflowRunId: event.workflowRunId, checkpoint: event.checkpoint }));
+    writeFileSync(`${checkpointPath}.tmp`, JSON.stringify({ workflowRunId: event.workflowRunId, checkpoint: event.checkpoint, plan: checkpointPlan }));
     renameSync(`${checkpointPath}.tmp`, checkpointPath);
     appendToLog(logPath, {
       ts: new Date().toISOString(),

@@ -2,8 +2,8 @@
  * Plant three documented corruptions in a generated fixture.
  *
  * The manifest keeps the digests of the GOOD chunks, so every planted change shows up
- * as a mismatch against the backup's own record. The corruptions are documented here and
- * in fixture/corruptions.md; the morning report never names them in advance.
+ * as a mismatch against the backup's own record. This script also writes a fixture document
+ * describing the planted cases; run receipts are based on verifier results, not that document.
  *
  *   node scripts/plant-corruptions.mjs
  */
@@ -62,8 +62,8 @@ const doc = [
   "",
   `Fixture seed ${manifest.seed}, ${manifest.chunks} chunks. Set ${digest}.`,
   "",
-  "These are the demo corruptions. They are documented here, never in the morning report or the receipt,",
-  "so the report has to find them rather than read them off a list.",
+  "These are the demo corruptions, listed here so the fixture can be reproduced.",
+  "The receipt is derived from the verifier results, not from this document.",
   "",
   "| chunk | table | kind | what changed |",
   "| --- | --- | --- | --- |",

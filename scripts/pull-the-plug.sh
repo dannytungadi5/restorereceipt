@@ -70,6 +70,20 @@ if ! checkpoint_ready; then
 fi
 echo "   process killed only after restore_batch_0 and verify_batch_0 were checkpointed"
 
+if [[ "${EMPTY_RESUME_FRONTIER:-0}" == "1" ]]; then
+  node - "$RUN_ID" <<'NODE'
+const fs = require('node:fs');
+const file = `runs/${process.argv[2]}/checkpoint.json`;
+const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+if (saved.checkpoint.phase !== 'after_superstep' || saved.checkpoint.nextNodeIds.length === 0) {
+  throw new Error('test expected a non-empty after-superstep frontier');
+}
+saved.checkpoint.nextNodeIds = [];
+fs.writeFileSync(file, JSON.stringify(saved));
+NODE
+  echo "   regression mode: simulated an empty resume frontier"
+fi
+
 echo "== resume from the durable checkpoint"
 RESUME_EXIT=0
 node src/main.js resume > "runs/$RUN_ID/resume.log" 2>&1 || RESUME_EXIT=$?
@@ -83,6 +97,13 @@ node - "$RUN_ID" <<'NODE'
 const fs = require('node:fs');
 const runId = process.argv[2];
 const rows = fs.readFileSync(`runs/${runId}/log.jsonl`, 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+const receipt = JSON.parse(fs.readFileSync(`runs/${runId}/receipt.json`, 'utf8'));
+if (receipt.results.length !== receipt.chunksTotal || new Set(receipt.results.map(row => row.chunk)).size !== receipt.chunksTotal) {
+  throw new Error(`partial receipt: ${receipt.results.length} of ${receipt.chunksTotal} verified`);
+}
+if (process.env.EMPTY_RESUME_FRONTIER === '1' && !rows.some(row => row.phase === 'resume-recovery')) {
+  throw new Error('empty-frontier recovery did not run');
+}
 const resume = rows.findIndex(row => row.phase === 'resume');
 if (resume < 0) throw new Error('resume marker missing');
 for (let chunk = 1; chunk <= 5; chunk++) {
@@ -95,8 +116,10 @@ for (let chunk = 1; chunk <= 5; chunk++) {
   }
 }
 for (let chunk = 1; chunk <= 40; chunk++) {
-  if (rows.filter(row => row.phase === 'verify' && row.chunkId === chunk).length !== 1) {
-    throw new Error(`verify chunk ${chunk} missing or repeated`);
+  for (const phase of ['restore', 'verify']) {
+    if (rows.filter(row => row.phase === phase && row.chunkId === chunk).length !== 1) {
+      throw new Error(`${phase} chunk ${chunk} missing or repeated`);
+    }
   }
 }
 const records = fs.readFileSync(`runs/${runId}/tool-journal/tool-journal-runtime.json`, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
@@ -109,7 +132,7 @@ for (const node of ['restore_batch_0', 'verify_batch_0']) {
   }
 }
 console.log('PASS: completed restore and verify batch 0 was journaled once and not replayed after resume');
-console.log('PASS: each of 40 chunks was verified exactly once');
+console.log('PASS: all 40 chunks were restored and verified exactly once');
 NODE
 
 echo
@@ -120,4 +143,4 @@ if [[ "$CONTROL" != "$CRASHED" ]]; then
   exit 1
 fi
 echo "PASS: control and resumed fingerprints match"
-echo "resume exit code: $RESUME_EXIT (a red live Sonar gate can still fail the release receipt)"
+echo "resume exit code: $RESUME_EXIT (the planted damage should keep this receipt fail-closed)"

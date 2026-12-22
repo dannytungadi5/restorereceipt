@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { makeFixture } from "../src/fixture.js";
 import { getChecker } from "../src/tirion.js";
+import { readSonarSnapshot } from "../src/sonar.js";
 import { verifyChunk } from "../src/verify.js";
 
 const work = "runs/mutation";
@@ -64,7 +65,8 @@ for (let i = 0; i < 12; i += 1) {
 }
 
 const logPath = join(work, "tirion-calls.jsonl");
-const check = await getChecker(logPath);
+const sonarqube = process.env.REGEN_CHECKER === "1" ? await readSonarSnapshot() : undefined;
+const check = await getChecker(logPath, sonarqube);
 if (!check) {
   const out = { total: cases.length, caught: 0, checker: "unavailable" };
   writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));

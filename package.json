@@ -11,6 +11,7 @@
     "run": "node src/main.js run",
     "control": "node src/main.js control",
     "kill-test": "bash scripts/pull-the-plug.sh",
+    "receipt-check": "node scripts/receipt-completeness-check.js",
     "mutation": "node scripts/mutation-check.js"
   },
   "dependencies": {

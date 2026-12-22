@@ -3,11 +3,12 @@ name: night-shift
 # The unattended shift on a GitHub-hosted runner, with the log kept as an artifact so the span is
 # provable rather than asserted.
 #
-# The checker generator runs on every pass, on the runner, exactly as it does in the build.
+# The checker is generated with live Sonar evidence on the first crew pass. Later crew passes reuse
+# the checker artifact from that pass.
 #
 # A single job cannot hold the whole span: GitHub stops a job at 360 minutes, and the shift needs
-# more than that. So it runs as two chained legs. Leg 2 downloads the full runtime artifact and
-# resumes the same shift state, fixture, and any active checkpoint on a new runner.
+# more than that. So it runs as two chained legs. Leg 2 downloads the runtime artifact, fixture,
+# generated checker, and active checkpoint on a new runner.
 
 on:
   workflow_dispatch:
@@ -16,9 +17,17 @@ on:
         description: "Hours for each leg"
         required: false
         default: "3.05"
+      mode:
+        description: "Run a six-hour shift or one clean demonstration pass"
+        required: true
+        type: choice
+        options:
+          - shift
+          - clean-pass
+        default: shift
 
 concurrency:
-  group: night-shift
+  group: ${{ inputs.mode == 'clean-pass' && 'night-shift-clean-pass' || 'night-shift' }}
   cancel-in-progress: false
 
 env:
@@ -28,6 +37,7 @@ env:
 jobs:
   leg-1:
     name: night shift leg 1
+    if: ${{ inputs.mode == 'shift' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 210
     steps:
@@ -37,12 +47,14 @@ jobs:
           MODEL_ID: ${{ vars.MODEL_ID }}
           MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
         run: |
           set -euo pipefail
           printf '::add-mask::%s\n' "$MODEL_API_KEY"
           printf '::add-mask::%s\n' "$MODEL_ID"
           printf '::add-mask::%s\n' "$MODEL_BASE_URL"
           printf '::add-mask::%s\n' "$MODEL_SERVICE"
+          printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
 
       - uses: actions/checkout@v4
 
@@ -136,12 +148,14 @@ jobs:
           path: |
             runs/
             fixture/data/
+            src/generated/check-chunk.js
           if-no-files-found: warn
           retention-days: 30
 
   leg-2:
     name: night shift leg 2
     needs: leg-1
+    if: ${{ inputs.mode == 'shift' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 210
     steps:
@@ -151,12 +165,14 @@ jobs:
           MODEL_ID: ${{ vars.MODEL_ID }}
           MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
         run: |
           set -euo pipefail
           printf '::add-mask::%s\n' "$MODEL_API_KEY"
           printf '::add-mask::%s\n' "$MODEL_ID"
           printf '::add-mask::%s\n' "$MODEL_BASE_URL"
           printf '::add-mask::%s\n' "$MODEL_SERVICE"
+          printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
 
       - uses: actions/checkout@v4
 
@@ -237,5 +253,122 @@ jobs:
           path: |
             runs/
             fixture/data/
+            src/generated/check-chunk.js
+          if-no-files-found: warn
+          retention-days: 30
+
+  clean-pass:
+    name: one clean demonstration pass
+    if: ${{ inputs.mode == 'clean-pass' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Mask private runtime values
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
+        run: |
+          set -euo pipefail
+          printf '::add-mask::%s\n' "$MODEL_API_KEY"
+          printf '::add-mask::%s\n' "$MODEL_ID"
+          printf '::add-mask::%s\n' "$MODEL_BASE_URL"
+          printf '::add-mask::%s\n' "$MODEL_SERVICE"
+          printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.18.0"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install the checker generator
+        env:
+          TIRION_INSTALL_URL: ${{ vars.TIRION_INSTALL_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TIRION_INSTALL_URL:-}" ]; then
+            echo "TIRION_INSTALL_URL is not set. Set it as a repository variable to the generator's install script, or replace this step with a download of a published binary." >&2
+            exit 1
+          fi
+          curl -fsSLo "$RUNNER_TEMP/tirion-install.sh" "$TIRION_INSTALL_URL"
+          printf '%s  %s\n' 'a23306f3cc679eca5a225a3b2da5a92ebcfccba6db4b08c02101a98c74ad34fb' "$RUNNER_TEMP/tirion-install.sh" | sha256sum --check --status || {
+            echo "Tirion installer checksum mismatch; refusing to execute the downloaded file." >&2
+            exit 1
+          }
+          sh "$RUNNER_TEMP/tirion-install.sh" --no-app
+          "$TIRION_BIN" --version
+
+      - name: Write the generator config
+        env:
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.tirion/config"
+          cat > "$HOME/.tirion/config/user-settings.toml" <<TOML
+          [provider_profiles.model]
+          service = "$MODEL_SERVICE"
+          authentication = { primary = { source = "environment", name = "MODEL_API_KEY" } }
+          base_url = "$MODEL_BASE_URL"
+
+          [model_profiles.default]
+          provider_profile = "model"
+          base_model = "$MODEL_ID"
+
+          [roles]
+          build = "default"
+          TOML
+          sed -i 's/^          //' "$HOME/.tirion/config/user-settings.toml"
+
+      - name: Check the live gate and produce mutation evidence with the generated checker
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          REQUIRE_SONAR_GATE: "1"
+          CLEAN_FIXTURE: "1"
+        run: |
+          set -euo pipefail
+          node src/main.js preflight
+          REGEN_CHECKER=1 node src/main.js mutation
+
+      - name: Create the clean control fingerprint
+        env:
+          REQUIRE_SONAR_GATE: "1"
+        run: |
+          set -euo pipefail
+          CLEAN_FIXTURE=1 node src/main.js control
+
+      - name: Run one clean pass with the Omega crew
+        env:
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_ID: ${{ vars.MODEL_ID }}
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
+          MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
+          REQUIRE_SONAR_GATE: "1"
+          ENABLE_CREW_AGENTS: "1"
+          RUN_ID: clean-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          CLEAN_FIXTURE=1 node src/main.js run
+
+      - name: Keep the clean-pass evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: night-shift-clean-pass-${{ github.run_id }}
+          path: |
+            runs/
+            fixture/data/
+            src/generated/check-chunk.js
           if-no-files-found: warn
           retention-days: 30

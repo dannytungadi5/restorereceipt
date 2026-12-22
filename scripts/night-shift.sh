@@ -83,6 +83,12 @@ log_line "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, nex
 while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   seed=$(( (PASS % 40) + 1 ))
   resuming=0
+  crew_pass=0
+  crew_mode="tools-only"
+  if [[ "$PASS" -eq 1 ]] || (( PASS >= 2 && (PASS - 2) % 4 == 0 )); then
+    crew_pass=1
+    crew_mode="Omega crew"
+  fi
 
   if [[ -n "$ACTIVE_RUN_ID" && -f "runs/$ACTIVE_RUN_ID/checkpoint.json" ]]; then
     resuming=1
@@ -96,7 +102,7 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
       echo "checkpoint fixture seed does not match shift state; refusing to resume" >&2
       exit 2
     fi
-    log_line "$(date -Is) pass ${PASS} seed ${seed} resume ${RUN_ID} from artifact checkpoint"
+    log_line "$(date -Is) pass ${PASS} seed ${seed} resume ${RUN_ID} from artifact checkpoint, ${crew_mode}"
   else
     if [[ -n "$ACTIVE_RUN_ID" ]]; then
       log_line "$(date -Is) pass ${PASS} prior attempt had no checkpoint; starting a fresh attempt for the same pass"
@@ -108,7 +114,7 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
     if [[ -e "runs/$RUN_ID" ]]; then
       RUN_ID="${RUN_ID}-retry-$(date +%H%M%S)"
     fi
-    log_line "$(date -Is) pass ${PASS} seed ${seed} start ${RUN_ID}"
+    log_line "$(date -Is) pass ${PASS} seed ${seed} start ${RUN_ID}, ${crew_mode}"
     rm -rf fixture/data
     node -e "import('./src/fixture.js').then(m=>m.makeFixture({seed:${seed},chunks:40,outDir:'fixture/data'}))" 2>&1 | tee -a "$LOG"
     if [[ $((PASS % 2)) -eq 1 ]]; then
@@ -128,6 +134,15 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   fi
 
   export CLEAN_FIXTURE=1
+  if [[ "$PASS" -eq 2 ]]; then
+    mutation_exit=0
+    node src/main.js mutation 2>&1 | tee -a "$LOG" || mutation_exit=$?
+    if [[ "$mutation_exit" -ne 0 ]]; then
+      log_line "$(date -Is) pass ${PASS} refused: mutation set did not pass"
+      exit "$mutation_exit"
+    fi
+  fi
+
   run_exit=0
   if [[ "$PASS" -eq 1 ]]; then
     if [[ "$resuming" -eq 1 ]]; then
@@ -135,6 +150,12 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
     else
       REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
       unset REGEN_CHECKER
+    fi
+  elif [[ "$crew_pass" -eq 1 ]]; then
+    if [[ "$resuming" -eq 1 ]]; then
+      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js resume 2>&1 | tee -a "$LOG" || run_exit=$?
+    else
+      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
     fi
   elif [[ "$resuming" -eq 1 ]]; then
     RUN_ID="$RUN_ID" node src/main.js resume 2>&1 | tee -a "$LOG" || run_exit=$?
