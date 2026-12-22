@@ -1,0 +1,23 @@
+{
+  "set": "a04ddf703e709d4e",
+  "planted": [
+    {
+      "chunk": 12,
+      "table": "items",
+      "kind": "drifted",
+      "note": "one value changed after the digest was taken"
+    },
+    {
+      "chunk": 27,
+      "table": "payments",
+      "kind": "short",
+      "note": "kept 3 of 6 rows"
+    },
+    {
+      "chunk": 33,
+      "table": "payments",
+      "kind": "corrupt",
+      "note": "payload is an object, not the expected row array"
+    }
+  ]
+}
