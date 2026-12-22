@@ -1,0 +1,19 @@
+{
+  "name": "restorereceipt",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "fixture": "node src/fixture.js",
+    "run": "node src/main.js run",
+    "control": "node src/main.js control",
+    "kill-test": "bash scripts/pull-the-plug.sh",
+    "mutation": "node scripts/mutation-check.js"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0"
+  }
+}
