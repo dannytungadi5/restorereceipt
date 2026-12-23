@@ -64,4 +64,4 @@ A fresh default fixture contains three planted corruptions. A full run with the 
 
 - **SonarQube Cloud:** [main project](https://sonarcloud.io/dashboard?id=dannytungadi5_restorereceipt&branch=main), gate passed on the current main analysis.
 - **Six-hour unattended run:** [run #5](https://github.com/dannytungadi5/restorereceipt/actions/runs/51187630798) ran 6 h 07 m across 26 passes on commit `8abe29c`. Read it for duration and restore activity only: those passes ran without the crew path, so their release decisions are not valid evidence of a release.
-- **Release evidence:** [run #10](https://github.com/dannytungadi5/restorereceipt/actions/runs/51307905286) on commit `1d325f4442856766b6544df9ade492666fed133a`.
+- **Release evidence:** [run #11](https://github.com/dannytungadi5/restorereceipt/actions/runs/51326393355) on commit `37d00fe028d084e722339e6d326905929b8828cd`.
