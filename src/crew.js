@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { appendToLog, chainStep } from "./fingerprint.js";
+import { checkpointEntry, handoffEntry, readCheckpointChainHead, readHandoffChainHead, readHandoffRecords } from "./replay-evidence.js";
 import { restoreChunk } from "./restore.js";
 import { verifyChunk } from "./verify.js";
 
@@ -46,6 +47,10 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
 
   /** @type {Map<number, any>} */
   const byId = new Map(manifest.entries.map((e) => [e.id, e]));
+  const priorHandoffs = readHandoffRecords(logPath);
+  const priorHandoffsByRole = new Map(priorHandoffs.map((record) => [record.role, record]));
+  let handoffHead = readHandoffChainHead(logPath);
+  let checkpointHead = readCheckpointChainHead(logPath);
 
   const restore = tool({
     name: "restore_chunk",
@@ -212,27 +217,58 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
     if (event.kind === "workflow.step.finished" && ["sonar_audit", "tirion_handoff", "receipt_handoff"].includes(event.nodeId ?? "")) {
       const inputHash = createHash("sha256").update(JSON.stringify(event.step?.input ?? null)).digest("hex");
       const outputHash = createHash("sha256").update(JSON.stringify(event.step?.output ?? null)).digest("hex");
-      appendToLog(logPath, {
-        ts: new Date().toISOString(),
-        phase: "agent-handoff",
+      const record = {
         role: event.nodeId,
         status: event.step?.status ?? "unknown",
         inputHash,
         outputHash,
         to: event.nodeId === "sonar_audit" ? "tirion_handoff" : event.nodeId === "tirion_handoff" ? "receipt_handoff" : "run receipt",
+      };
+      const prior = priorHandoffsByRole.get(record.role);
+      if (prior) {
+        if (prior.status !== record.status || prior.to !== record.to || prior.inputHash !== record.inputHash || prior.outputHash !== record.outputHash) {
+          throw new Error("replayed handoff does not match its prior evidence; refusing to continue");
+        }
+        return;
+      }
+      const handoffChain = handoffEntry(handoffHead, record);
+      appendToLog(logPath, {
+        ts: new Date().toISOString(),
+        phase: "agent-handoff",
+        ...record,
+        ...handoffChain,
       });
+      handoffHead = handoffChain.handoffHash;
+      priorHandoffsByRole.set(record.role, { ...record, ...handoffChain });
     }
     if (event.kind !== "workflow.checkpointed") return;
-    writeFileSync(`${checkpointPath}.tmp`, JSON.stringify({ workflowRunId: event.workflowRunId, checkpoint: event.checkpoint, plan: checkpointPlan }));
+    const checkpointSummary = {
+      workflowRunId: event.workflowRunId,
+      superstep: event.checkpoint.superstep,
+      completedNodeIds: event.checkpoint.completedNodeIds,
+      nextNodeIds: event.checkpoint.nextNodeIds,
+      stateHead: state.head,
+      plan: checkpointPlan,
+    };
+    const checkpointChain = checkpointEntry(checkpointHead, checkpointSummary);
+    writeFileSync(`${checkpointPath}.tmp`, JSON.stringify({
+      workflowRunId: event.workflowRunId,
+      checkpoint: event.checkpoint,
+      plan: checkpointPlan,
+      checkpointChain: {
+        previousHash: checkpointChain.checkpointPrevHash,
+        hash: checkpointChain.checkpointHash,
+        summary: checkpointSummary,
+      },
+    }));
     renameSync(`${checkpointPath}.tmp`, checkpointPath);
     appendToLog(logPath, {
       ts: new Date().toISOString(),
       phase: "checkpoint",
-      superstep: event.checkpoint.superstep,
-      completedNodeIds: event.checkpoint.completedNodeIds,
-      next: event.checkpoint.nextNodeIds,
-      head: state.head,
+      checkpointSummary,
+      ...checkpointChain,
     });
+    checkpointHead = checkpointChain.checkpointHash;
   };
 
   const tools = new ToolRegistry();

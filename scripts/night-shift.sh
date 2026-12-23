@@ -21,6 +21,15 @@ STATE=runs/shift-state/state.json
 LOG=${NIGHT_SHIFT_LOG:-runs/night-shift.log}
 log_line() { printf '%s\n' "$*" | tee -a "$LOG"; }
 now_epoch=$(date +%s)
+SHIFT_COMMIT_SHA=$(git rev-parse HEAD)
+if [[ ! "$SHIFT_COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+  echo "could not resolve the checked-out commit" >&2
+  exit 2
+fi
+if [[ -n "${GITHUB_SHA:-}" && "${GITHUB_SHA,,}" != "$SHIFT_COMMIT_SHA" ]]; then
+  echo "checked-out HEAD does not match GITHUB_SHA; refusing to continue" >&2
+  exit 2
+fi
 
 if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
   if [[ ! -f "$STATE" ]]; then
@@ -30,8 +39,8 @@ if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
   mapfile -t values < <(node - "$STATE" <<'NODE'
 const fs = require('node:fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-if (s.schema !== 1 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1) throw new Error('invalid shift state');
-for (const value of [s.shiftId, s.startedAt, s.nextPass, s.activeRunId ?? '', s.activeSeed ?? '', s.completedSeconds ?? 0, s.segment ?? 0]) console.log(value);
+if (s.schema !== 2 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1) throw new Error('invalid shift state');
+for (const value of [s.shiftId, s.startedAt, s.nextPass, s.activeRunId ?? '', s.activeSeed ?? '', s.completedSeconds ?? 0, s.segment ?? 0, s.commitSha ?? '', s.activeManifestDigest ?? '', s.activeCheckerHash ?? '']) console.log(value);
 NODE
   )
   SHIFT_ID=${values[0]}
@@ -41,12 +50,31 @@ NODE
   ACTIVE_SEED=${values[4]}
   COMPLETED_SECONDS=${values[5]}
   SEGMENT=${values[6]}
+  SAVED_COMMIT_SHA=${values[7]}
+  ACTIVE_MANIFEST_DIGEST=${values[8]}
+  ACTIVE_CHECKER_HASH=${values[9]}
+  if [[ "$SAVED_COMMIT_SHA" != "$SHIFT_COMMIT_SHA" ]]; then
+    echo "shift commit does not match the checked-out commit; refusing to continue" >&2
+    exit 2
+  fi
+  if [[ -f fixture/data/manifest.json ]]; then
+    saved_manifest_digest=$(sha256sum fixture/data/manifest.json | cut -d' ' -f1)
+    saved_checker_hash=$(sha256sum src/generated/check-chunk.js | cut -d' ' -f1)
+    saved_fixture_seed=$(node -e 'const m=require("node:fs").readFileSync("fixture/data/manifest.json","utf8");console.log(JSON.parse(m).seed)')
+    if [[ "$saved_fixture_seed" != "$ACTIVE_SEED" || "$saved_manifest_digest" != "$ACTIVE_MANIFEST_DIGEST" || "$saved_checker_hash" != "$ACTIVE_CHECKER_HASH" ]]; then
+      echo "shift fixture or checker identity differs from the prior leg; refusing to continue" >&2
+      exit 2
+    fi
+  fi
 else
   SHIFT_ID="night-$(date +%Y%m%dT%H%M%S)-$$"
   SHIFT_STARTED_AT=$(date -Is)
   PASS=1
   ACTIVE_RUN_ID=""
   ACTIVE_SEED=0
+  ACTIVE_MANIFEST_DIGEST=""
+  ACTIVE_CHECKER_HASH=""
+  SAVED_COMMIT_SHA="$SHIFT_COMMIT_SHA"
   COMPLETED_SECONDS=0
   SEGMENT=0
 fi
@@ -54,16 +82,20 @@ fi
 write_state() {
   SHIFT_STATE="$STATE" SHIFT_ID="$SHIFT_ID" SHIFT_STARTED_AT="$SHIFT_STARTED_AT" \
     NEXT_PASS="$PASS" ACTIVE_RUN_ID="$ACTIVE_RUN_ID" ACTIVE_SEED="$ACTIVE_SEED" \
-    COMPLETED_SECONDS="$COMPLETED_SECONDS" SEGMENT="$SEGMENT" node <<'NODE'
+    ACTIVE_MANIFEST_DIGEST="$ACTIVE_MANIFEST_DIGEST" ACTIVE_CHECKER_HASH="$ACTIVE_CHECKER_HASH" \
+    SHIFT_COMMIT_SHA="$SHIFT_COMMIT_SHA" COMPLETED_SECONDS="$COMPLETED_SECONDS" SEGMENT="$SEGMENT" node <<'NODE'
 const fs = require('node:fs');
 const path = process.env.SHIFT_STATE;
 const value = {
-  schema: 1,
+  schema: 2,
   shiftId: process.env.SHIFT_ID,
   startedAt: process.env.SHIFT_STARTED_AT,
   nextPass: Number(process.env.NEXT_PASS),
   activeRunId: process.env.ACTIVE_RUN_ID || null,
   activeSeed: Number(process.env.ACTIVE_SEED),
+  activeManifestDigest: process.env.ACTIVE_MANIFEST_DIGEST || null,
+  activeCheckerHash: process.env.ACTIVE_CHECKER_HASH || null,
+  commitSha: process.env.SHIFT_COMMIT_SHA,
   completedSeconds: Number(process.env.COMPLETED_SECONDS),
   segment: Number(process.env.SEGMENT),
   updatedAt: new Date().toISOString(),
@@ -82,6 +114,7 @@ log_line "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, nex
 
 while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   seed=$(( (PASS % 40) + 1 ))
+  export FIXTURE_SEED="$seed"
   resuming=0
   crew_pass=1
   crew_mode="Omega crew"
@@ -89,6 +122,7 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   if [[ -n "$ACTIVE_RUN_ID" && -f "runs/$ACTIVE_RUN_ID/checkpoint.json" ]]; then
     resuming=1
     RUN_ID="$ACTIVE_RUN_ID"
+    export RUN_ID
     if [[ ! -f fixture/data/manifest.json ]]; then
       echo "checkpoint exists but the fixture artifact is missing; refusing to resume" >&2
       exit 2
@@ -105,6 +139,7 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
       ACTIVE_RUN_ID=""
     fi
     RUN_ID="${SHIFT_ID}-p${PASS}"
+    export RUN_ID
     # If an earlier attempt stopped before its first durable checkpoint, start in a fresh
     # run folder to avoid inheriting an incomplete tool-journal claim.
     if [[ -e "runs/$RUN_ID" ]]; then
@@ -118,25 +153,36 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
     fi
     export CLEAN_FIXTURE=1
     # Compare this pass against a control run from the exact same fixture.
+    rm -rf runs/control
     control_exit=0
-    node src/main.js control 2>&1 | tee -a "$LOG" || control_exit=$?
-    if [[ ! -f runs/control/fingerprint.txt ]]; then
-      echo "control run did not produce a fingerprint; leaving shift state for recovery" >&2
+    FIXTURE_SEED="$seed" node src/main.js control 2>&1 | tee -a "$LOG" || control_exit=$?
+    if [[ "$control_exit" -ne 0 || ! -f runs/control/fingerprint.json ]]; then
+      echo "control run did not produce a valid fingerprint; leaving shift state for recovery" >&2
       exit 1
+    fi
+    mapfile -t run_identity < <(node - runs/control/fingerprint.json <<'NODE'
+const fs = require('node:fs');
+const value = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+for (const field of ['commitSha', 'manifestDigest', 'checkerHash', 'fixtureSeed']) console.log(value[field] ?? '');
+NODE
+    )
+    if [[ "${run_identity[0]}" != "$SHIFT_COMMIT_SHA" || "${run_identity[1]}" == "" || "${run_identity[2]}" == "" || "${run_identity[3]}" != "$seed" ]]; then
+      echo "control identity does not match the checked-out commit and run seed" >&2
+      exit 2
     fi
     ACTIVE_RUN_ID="$RUN_ID"
     ACTIVE_SEED="$seed"
+    ACTIVE_MANIFEST_DIGEST=${run_identity[1]}
+    ACTIVE_CHECKER_HASH=${run_identity[2]}
     write_state
   fi
 
   export CLEAN_FIXTURE=1
-  if [[ "$PASS" -eq 2 ]]; then
-    mutation_exit=0
-    node src/main.js mutation 2>&1 | tee -a "$LOG" || mutation_exit=$?
-    if [[ "$mutation_exit" -ne 0 ]]; then
-      log_line "$(date -Is) pass ${PASS} refused: mutation set did not pass"
-      exit "$mutation_exit"
-    fi
+  mutation_exit=0
+  node src/main.js mutation 2>&1 | tee -a "$LOG" || mutation_exit=$?
+  if [[ "$mutation_exit" -ne 0 ]]; then
+    log_line "$(date -Is) pass ${PASS} refused: mutation set did not pass"
+    exit "$mutation_exit"
   fi
 
   run_exit=0
@@ -144,8 +190,7 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
     if [[ "$resuming" -eq 1 ]]; then
       ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js resume 2>&1 | tee -a "$LOG" || run_exit=$?
     else
-      REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
-      unset REGEN_CHECKER
+      ENABLE_CREW_AGENTS=1 RUN_ID="$RUN_ID" node src/main.js run 2>&1 | tee -a "$LOG" || run_exit=$?
     fi
   elif [[ "$crew_pass" -eq 1 ]]; then
     if [[ "$resuming" -eq 1 ]]; then

@@ -14,9 +14,19 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { makeFixture } from "../src/fixture.js";
 import { getChecker } from "../src/tirion.js";
+import { fixtureIdentity, resolveBranch, resolveCommitSha, sha256Hex } from "../src/identity.js";
 import { readSonarSnapshot } from "../src/sonar.js";
 import { verifyChunk } from "../src/verify.js";
 
+const runId = process.env.RUN_ID ?? "";
+const checkoutCommitSha = resolveCommitSha();
+const commitSha = process.env.RUN_COMMIT_SHA ?? checkoutCommitSha;
+const runFixtureIdentity = process.env.RUN_FIXTURE_IDENTITY ?? "";
+if (commitSha !== checkoutCommitSha || !/^[A-Za-z0-9_.-]{1,200}$/.test(runId) ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commitSha) ||
+    !/^[a-f0-9]{64}$/i.test(runFixtureIdentity)) {
+  throw new Error("mutation evidence requires the current run, commit and fixture identity");
+}
 const work = "runs/mutation";
 const dataDir = join(work, "data");
 const targetDir = join(work, "target");
@@ -25,6 +35,13 @@ mkdirSync(work, { recursive: true });
 mkdirSync(targetDir, { recursive: true });
 
 const manifest = await makeFixture({ seed: 7, chunks: 24, outDir: dataDir });
+const mutationManifestDigest = sha256Hex(readFileSync(join(dataDir, "manifest.json")));
+const mutationFixture = {
+  seed: manifest.seed,
+  chunks: manifest.chunks,
+  manifestDigest: mutationManifestDigest,
+  identity: fixtureIdentity({ seed: manifest.seed, chunks: manifest.chunks, manifestDigest: mutationManifestDigest }),
+};
 
 /**
  * Deterministic picker so the set is reproducible but unrelated to the demo set. It reads bytes
@@ -65,16 +82,22 @@ for (let i = 0; i < 12; i += 1) {
 }
 
 const logPath = join(work, "tirion-calls.jsonl");
-const actionBranch = process.env.GITHUB_REF_TYPE === "tag"
-  ? ""
-  : process.env.GITHUB_HEAD_REF?.trim() || process.env.GITHUB_REF_NAME?.trim() || "";
-const actionCommitSha = process.env.GITHUB_SHA?.trim() ?? "";
+const actionBranch = resolveBranch(commitSha);
 const sonarqube = process.env.REGEN_CHECKER === "1"
-  ? await readSonarSnapshot({ branch: actionBranch, commitSha: actionCommitSha })
+  ? await readSonarSnapshot({ branch: actionBranch, commitSha })
   : undefined;
 const check = await getChecker(logPath, sonarqube);
 if (!check) {
-  const out = { total: cases.length, caught: 0, checker: "unavailable" };
+  const out = {
+    total: cases.length,
+    caught: 0,
+    checker: "unavailable",
+    commitSha,
+    runId,
+    checkerHash: "",
+    fixtureIdentity: runFixtureIdentity,
+    mutationFixture,
+  };
   writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
   console.log(JSON.stringify(out));
   process.exit(1);
@@ -95,7 +118,12 @@ for (const { entry, kind } of cases) {
 const out = {
   total: cases.length,
   caught,
-  checker: "tirion",
+  checker: check.source,
+  checkerHash: check.loadedHash,
+  commitSha,
+  runId,
+  fixtureIdentity: runFixtureIdentity,
+  mutationFixture,
   set: createHash("sha256").update(JSON.stringify(detail)).digest("hex").slice(0, 16),
   detail,
 };

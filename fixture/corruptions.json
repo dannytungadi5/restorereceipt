@@ -1,5 +1,5 @@
 {
-  "set": "a04ddf703e709d4e",
+  "set": "931ff0123334aba5",
   "planted": [
     {
       "chunk": 12,
@@ -11,7 +11,7 @@
       "chunk": 27,
       "table": "payments",
       "kind": "short",
-      "note": "kept 3 of 6 rows"
+      "note": "kept 10 of 20 rows"
     },
     {
       "chunk": 33,

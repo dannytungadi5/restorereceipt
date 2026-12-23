@@ -9,13 +9,16 @@
  * Exits non-zero whenever the release decision is not SAFE TO RELEASE, so a release
  * pipeline can gate on the exit code alone.
  */
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCrew } from "./crew.js";
 import { makeFixture } from "./fixture.js";
 import { appendToLog, fingerprint } from "./fingerprint.js";
+import { CHECKER_PATH, committedFileBytes, fixtureIdentity, resolveBranch, resolveCommitSha, sha256Hex } from "./identity.js";
+import { assertMutationEvidence } from "./mutation-evidence.js";
+import { readControlFingerprint } from "./control-evidence.js";
+import { readHandoffChainHead, validateCheckpointChain, validateHandoffs, readLogRows } from "./replay-evidence.js";
 import { buildReceipt, decide, reasonFor, writeReceipt } from "./receipt.js";
 import { generatedCheckerHash, getChecker } from "./tirion.js";
 import { SONAR_PROJECT_KEY, readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
@@ -32,15 +35,27 @@ const logPath = join(runDir, "log.jsonl");
 const checkpointPath = join(runDir, "checkpoint.json");
 
 async function main() {
+  const runSeed = parseRunSeed();
   if (cmd === "mutation") {
+    if (!existsSync(join(dataDir, "manifest.json"))) {
+      await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir });
+    }
+    const runManifestBytes = readFileSync(join(dataDir, "manifest.json"));
+    const runManifest = JSON.parse(runManifestBytes.toString("utf8"));
+    await validateManifestIdentity(runManifestBytes, runManifest, runSeed);
+    const runFixtureIdentity = fixtureIdentity({ seed: runSeed, chunks: runManifest.chunks, manifestDigest: sha256Hex(runManifestBytes) });
+    const commitSha = resolveCommitSha();
     const { spawnSync } = await import("node:child_process");
-    const res = spawnSync(process.execPath, ["scripts/mutation-check.js"], { stdio: "inherit" });
+    const res = spawnSync(process.execPath, ["scripts/mutation-check.js"], {
+      stdio: "inherit",
+      env: { ...process.env, RUN_ID: runId, RUN_COMMIT_SHA: commitSha, RUN_FIXTURE_IDENTITY: runFixtureIdentity },
+    });
     process.exit(res.status ?? 1);
   }
 
   if (!existsSync(join(dataDir, "manifest.json"))) {
     console.error("no fixture; generating one");
-    await makeFixture({ seed: 1, chunks: 40, outDir: dataDir });
+    await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir });
     // A fresh fixture comes with the three documented corruptions planted, so a clean clone
     // reproduces the demo. CLEAN_FIXTURE=1 leaves it intact.
     if (process.env.CLEAN_FIXTURE !== "1") {
@@ -51,10 +66,12 @@ async function main() {
     }
   }
   const manifestBytes = readFileSync(join(dataDir, "manifest.json"));
-  const manifestDigest = createHash("sha256").update(manifestBytes).digest("hex");
+  const manifestDigest = sha256Hex(manifestBytes);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
+  await validateManifestIdentity(manifestBytes, manifest, runSeed);
+  const runFixtureIdentity = fixtureIdentity({ seed: runSeed, chunks: manifest.chunks, manifestDigest });
   const commitSha = resolveCommitSha();
-  const branch = resolveBranch();
+  const branch = resolveBranch(commitSha);
   const targetDir = join(runDir, "target");
   mkdirSync(targetDir, { recursive: true });
 
@@ -74,27 +91,51 @@ async function main() {
     process.exit(2);
   }
   const check = await getChecker(join(runDir, "tirion-calls.jsonl"), sonarqube);
-  const checkerHash = check ? generatedCheckerHash() : "";
+  const checkerHash = check?.loadedHash ?? generatedCheckerHash();
+  const committedCheckerBytes = committedFileBytes(commitSha, CHECKER_PATH);
+  const committedCheckerHash = committedCheckerBytes ? sha256Hex(committedCheckerBytes) : "";
+  const diskCheckerBytes = existsSync(CHECKER_PATH) ? readFileSync(CHECKER_PATH) : null;
+  const checkerArtifact = {
+    path: CHECKER_PATH,
+    source: check?.source ?? "unavailable",
+    loadedHash: checkerHash,
+    committedHash: committedCheckerHash,
+    byteIdentical: Boolean(check && committedCheckerBytes && diskCheckerBytes &&
+      Buffer.from(diskCheckerBytes).equals(committedCheckerBytes) && check.loadedHash === sha256Hex(diskCheckerBytes)),
+  };
   const currentRunEvidence = {
     commitSha,
     checkerHash,
+    committedCheckerHash,
+    checkerSource: check?.source ?? "unavailable",
+    checkerArtifactMatch: checkerArtifact.byteIdentical,
     manifestDigest,
-    fixtureSeed: manifest.seed,
+    fixtureSeed: runSeed,
+    fixtureIdentity: runFixtureIdentity,
+    runId,
     sonarProject: SONAR_PROJECT_KEY,
     sonarBranch: sonarqube.branch,
     sonarRevision: sonarqube.revision,
   };
+  const releaseEvidence = process.env.ENABLE_CREW_AGENTS === "1" && cmd !== "control"
+    ? {
+        controlFingerprint: readControlFingerprint("runs/control/fingerprint.json", currentRunEvidence),
+        mutation: readMutation(runId, currentRunEvidence),
+      }
+    : null;
   appendToLog(logPath, {
     ts: new Date().toISOString(),
     phase: "start",
     runId,
     command: cmd,
     chunks: manifest.chunks,
-    checker: check ? "tirion" : "unavailable",
+    checker: check?.source ?? "unavailable",
     checkerHash,
+    checkerArtifact,
     commitSha,
     manifestDigest,
-    fixtureSeed: manifest.seed,
+    fixtureSeed: runSeed,
+    fixtureIdentity: runFixtureIdentity,
     sonarProject: sonarqube.project,
     sonarBranch: sonarqube.branch,
     sonarRevision: sonarqube.revision,
@@ -121,6 +162,10 @@ async function main() {
   if (resumed && (!saved?.checkpoint || typeof saved.workflowRunId !== "string")) {
     throw new Error("invalid saved checkpoint; refusing to resume");
   }
+  if (resumed) {
+    validateCheckpointChain(logPath, saved);
+    readHandoffChainHead(logPath);
+  }
   const before = saved?.checkpoint ?? null;
   const checkpointPlan = resumed ? validateCheckpointPlan(saved?.plan, manifest) : { kind: "full" };
   let crew = buildCrew({
@@ -142,14 +187,23 @@ async function main() {
     // The append-only log is the record of completed side effects. Replay it before resuming so
     // a stale/short Omega frontier can be completed without repeating prior chunk work.
     const { chainStep } = await import("./fingerprint.js");
-    for (const line of readFileSync(logPath, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const rec = JSON.parse(line);
-      if (rec.phase === "restore") state.doneSet.add(rec.chunkId);
+    const replayedVerifyIds = new Set();
+    let replayHead = chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" });
+    for (const rec of readLogRows(logPath)) {
+      if (rec.phase === "restore") {
+        if (state.doneSet.has(rec.chunkId)) throw new Error("restore log replay contains a duplicate chunk; refusing to resume");
+        state.doneSet.add(rec.chunkId);
+      }
       if (rec.phase === "verify") {
+        if (replayedVerifyIds.has(rec.chunkId) || !Number.isSafeInteger(rec.chunkId) || !/^[a-f0-9]{64}$/i.test(rec.digest ?? "")) {
+          throw new Error("verification log replay contains invalid or duplicate evidence; refusing to resume");
+        }
+        replayedVerifyIds.add(rec.chunkId);
+        replayHead = chainStep(replayHead, { chunkId: rec.chunkId, digest: rec.digest, status: rec.status });
+        if (rec.head !== replayHead) throw new Error("verification hash chain is invalid; refusing to resume");
         state.verifiedSet.add(rec.chunkId);
         state.results.push({ chunk: rec.chunkId, table: rec.table, status: rec.status, digest: rec.digest, rows: null });
-        state.head = chainStep(state.head, { chunkId: rec.chunkId, digest: rec.digest, status: rec.status });
+        state.head = replayHead;
       }
     }
     appendToLog(logPath, {
@@ -248,7 +302,17 @@ async function main() {
 
   if (cmd === "control") {
     mkdirSync("runs/control", { recursive: true });
-    writeFileSync("runs/control/fingerprint.txt", fp);
+    writeFileSync("runs/control/fingerprint.json", `${JSON.stringify({
+      fingerprint: fp,
+      commitSha,
+      checkerHash,
+      committedCheckerHash,
+      checkerSource: check.source,
+      checkerArtifactMatch: checkerArtifact.byteIdentical,
+      manifestDigest,
+      fixtureSeed: runSeed,
+      fixtureIdentity: runFixtureIdentity,
+    }, null, 2)}\n`);
     // A control pass records the baseline fingerprint; it is not a release decision.
     const chunksOk = ordered.filter((result) => result.status === "ok").length;
     const chunksFailed = ordered.length - chunksOk;
@@ -285,14 +349,16 @@ async function main() {
     results: ordered,
     rtoSeconds,
     fingerprint: fp,
-    controlFingerprint: readControl(),
+    controlFingerprint: releaseEvidence?.controlFingerprint ?? "",
     commitSha,
     checkerHash,
+    checkerArtifact,
     manifestDigest,
-    fixtureSeed: manifest.seed,
+    fixtureSeed: runSeed,
+    fixtureIdentity: runFixtureIdentity,
     crash: resumed ? { killedAtChunk: before.killedAtChunk ?? null, resumedFromSuperstep: before.superstep } : null,
-    mutation: readMutation(),
-    checkerSource: "tirion",
+    mutation: releaseEvidence?.mutation ?? { total: 0, caught: 0 },
+    checkerSource: check.source,
     sonarqube,
     agentWorkflow,
   }, currentRunEvidence);
@@ -358,68 +424,56 @@ function validateCheckpointPlan(plan, manifest) {
 
 /* Sonar state is fetched live for each run. No file or environment override can make a failed gate look green. */
 function readAgentWorkflow(path) {
-  const expected = ["sonar_audit", "tirion_handoff", "receipt_handoff"];
   const records = [];
+  let chainValid = false;
   try {
-    for (const line of readFileSync(path, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      const item = JSON.parse(line);
-      if (item.phase === "agent-handoff") records.push({ role: item.role, to: item.to, status: item.status });
+    const rows = readLogRows(path);
+    records.push(...rows.filter((item) => item.phase === "agent-handoff"));
+    chainValid = validateHandoffs(records).valid;
+  } catch {
+    chainValid = false;
+  }
+  const chain = validateHandoffs(records);
+  const complete = chainValid && chain.complete;
+  return { enabled: process.env.ENABLE_CREW_AGENTS === "1", complete, roles: chain.roles, handoffs: records, chainValid };
+}
+
+function readMutation(expectedRunId, currentRunEvidence) {
+  const path = "runs/mutation/result.json";
+  if (!existsSync(path)) throw new Error("mutation evidence is missing; refusing a release decision");
+  const result = JSON.parse(readFileSync(path, "utf8"));
+  return assertMutationEvidence(result, {
+    commitSha: currentRunEvidence.commitSha,
+    runId: expectedRunId,
+    checkerHash: currentRunEvidence.checkerHash,
+    fixtureIdentity: currentRunEvidence.fixtureIdentity,
+  });
+}
+
+function parseRunSeed() {
+  const raw = process.env.FIXTURE_SEED ?? "1";
+  if (!/^(0|[1-9][0-9]*)$/.test(raw)) throw new Error("FIXTURE_SEED must be a non-negative integer");
+  const seed = Number(raw);
+  if (!Number.isSafeInteger(seed) || seed > 0xffffffff) throw new Error("FIXTURE_SEED is outside the supported 32-bit range");
+  return seed;
+}
+
+async function validateManifestIdentity(manifestBytes, manifest, runSeed) {
+  if (!manifest || !Number.isSafeInteger(manifest.chunks) || manifest.chunks <= 0 ||
+      !Array.isArray(manifest.entries) || manifest.entries.length !== manifest.chunks) {
+    throw new Error("fixture manifest has an invalid chunk count; refusing to run");
+  }
+  if (manifest.seed !== runSeed) throw new Error("run seed does not match the fixture manifest; refusing to run");
+  const temporary = mkdtempSync(join(tmpdir(), "restorereceipt-manifest-"));
+  try {
+    await makeFixture({ seed: runSeed, chunks: manifest.chunks, outDir: temporary });
+    const expectedBytes = readFileSync(join(temporary, "manifest.json"));
+    if (sha256Hex(expectedBytes) !== sha256Hex(manifestBytes)) {
+      throw new Error("fixture manifest digest does not match the manifest regenerated from the run seed");
     }
-  } catch {
-    /* absent or partial evidence stays incomplete */
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
   }
-  const roles = [...new Set(records.map((item) => item.role))];
-  const complete = expected.every((role) => records.some((item) => item.role === role && item.status === "succeeded"));
-  return { enabled: process.env.ENABLE_CREW_AGENTS === "1", complete, roles, handoffs: records };
-}
-
-function readControl() {
-  return existsSync("runs/control/fingerprint.txt") ? readFileSync("runs/control/fingerprint.txt", "utf8").trim() : "";
-}
-
-function readMutation() {
-  const p = "runs/mutation/result.json";
-  return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { total: 0, caught: 0 };
-}
-
-const COMMIT_SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
-const BRANCH_NAME_RE = /^[A-Za-z0-9_.\/-]{1,100}$/;
-const FIXED_GIT_EXECUTABLE = process.platform === "win32"
-  ? "C:\\Program Files\\Git\\cmd\\git.exe"
-  : "/usr/bin/git";
-const FIXED_GIT_PATH = process.platform === "win32"
-  ? "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd"
-  : "/usr/bin:/bin";
-
-function gitValue(args) {
-  try {
-    return execFileSync(FIXED_GIT_EXECUTABLE, args, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5000,
-      env: { ...process.env, PATH: FIXED_GIT_PATH },
-    }).trim();
-  } catch {
-    return "";
-  }
-}
-
-function resolveCommitSha() {
-  const actionSha = process.env.GITHUB_SHA?.trim() ?? "";
-  if (actionSha) return COMMIT_SHA_RE.test(actionSha) ? actionSha.toLowerCase() : "";
-
-  const gitHead = gitValue(["rev-parse", "HEAD"]);
-  return COMMIT_SHA_RE.test(gitHead) ? gitHead.toLowerCase() : "";
-}
-
-function resolveBranch() {
-  if (process.env.GITHUB_REF_TYPE === "tag") return "";
-  const actionBranch = process.env.GITHUB_HEAD_REF?.trim() || process.env.GITHUB_REF_NAME?.trim() || "";
-  if (actionBranch) return BRANCH_NAME_RE.test(actionBranch) ? actionBranch : "";
-
-  const gitBranch = gitValue(["branch", "--show-current"]);
-  return BRANCH_NAME_RE.test(gitBranch) ? gitBranch : "";
 }
 
 main().catch((err) => {

@@ -13,7 +13,7 @@ The receipt gives a release pipeline a decision it can check:
 - **SAFE TO RELEASE** requires a verified result for every manifest chunk, no failed chunks, a fingerprint that matches the control run, every mutation case caught, a validated checker, complete agent handoffs, and a passed code-quality gate.
 - **DO NOT RELEASE** means one or more required checks failed. The receipt records failed chunks and the other check results.
 
-The receipt binds the run to the checked-out commit, the generated checker hash, the fixture manifest digest and seed, and a Sonar analysis for the pinned project and branch. Sonar's analysis revision must equal the checked-out commit. Missing or mismatched evidence refuses release.
+The receipt records the checked-out commit, the checker bytes and whether they match the file committed at that SHA, the fixture manifest digest and run seed, and the Sonar analysis for the pinned project and branch. The fixture manifest is re-derived from the run seed and compared before work starts; Sonar's analysis revision must equal the checked-out commit. Missing or mismatched evidence refuses release.
 
 
 The command exits non-zero for **DO NOT RELEASE**, so `node src/main.js run && deploy` stops a release when the restore is not safe.
@@ -52,9 +52,9 @@ A fresh default fixture contains three planted corruptions. A full run with the 
 ## Night Shift scorecard
 
 
-1. **Tirion and SonarQube (25 points):** the Tirion-generated checker is validated before use, and the live SonarQube gate and issues are read before a run starts; see `src/tirion.js` and `src/sonar.js`, and run `REQUIRE_SONAR_GATE=1 npm run kill-test`.
-2. **Omega (25 points):** the Omega workflow performs chunk restore and verification in checkpointed steps that can resume after interruption; see `src/crew.js` and `src/main.js`, and run `npm run kill-test`.
-3. **How the two tools work together (20 points):** SonarQube evidence passes through the Omega audit and the Tirion handoff before a receipt is written, and a release decision is refused when those handoffs are incomplete; see `src/crew.js`, `src/sonar.js` and `src/receipt.js`.
+1. **Tirion and SonarQube (25 points):** the committed checker is validated before use, and the live SonarQube gate and issues are read for each run; use `node src/main.js preflight` to inspect the live gate separately; see `src/tirion.js` and `src/sonar.js`.
+2. **Omega (25 points):** the workflow performs chunk restore and verification in checkpointed steps that can resume after interruption; see `src/crew.js` and `src/main.js`, and run `npm run kill-test`.
+3. **How the two tools work together (20 points):** SonarQube evidence is passed through the workflow handoffs before the receipt records their completion; the release decision is refused when those handoffs are incomplete; see `src/crew.js`, `src/sonar.js` and `src/receipt.js`.
 4. **Would a real team leave this running? (20 points):** the receipt blocks release unless every manifest chunk is verified and the integrity, mutation, workflow and code-quality checks pass; see `src/receipt.js`. `node src/main.js control` records the baseline fingerprint, prints **CONTROL BASELINE RECORDED**, and exits 0 on the planted fixture. A full crew-enabled run with the required checker and gate evidence produces **DO NOT RELEASE** for that damaged fixture and exits non-zero.
 5. **Demo video (10 points):** [VIDEO_LINK]
 

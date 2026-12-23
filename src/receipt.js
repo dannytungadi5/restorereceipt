@@ -6,25 +6,29 @@ import { SONAR_PROJECT_KEY } from "./sonar.js";
  * @typedef {'ok' | 'corrupt' | 'drifted' | 'short'} ChunkStatus
  * @typedef {{ chunk: number, table: string, status: ChunkStatus }} ChunkResult
  * @typedef {{ killedAtChunk: number, resumedFromChunk: number } | null} CrashInfo
- * @typedef {{ total: number, caught: number }} MutationInfo
+ * @typedef {{ total: number, caught: number, commitSha:string, runId:string, checkerHash:string,
+ *   fixtureIdentity:string, mutationFixture:{seed:number,chunks:number,manifestDigest:string,identity:string} }} MutationInfo
  * @typedef {{
  *   gate: string, project: string, branch: string, source: string, checkedAt: string,
  *   analysisAt: string, analysisId: string, revision: string, issuesTotal: number|null,
  *   findings: Array<{rule:string,severity:string,file:string,line:number|null,status:string}>,
  *   conditions: Array<{metric:string,status:string,actual:string,threshold:string}>, evidenceHash: string
  * }} SonarqubeInfo
- * @typedef {{ enabled:boolean, complete:boolean, roles:string[], handoffs:Array<{role:string,to:string,status:string}> }} AgentWorkflowInfo
+ * @typedef {{ enabled:boolean, complete:boolean, chainValid:boolean, roles:string[], handoffs:Array<{role:string,to:string,status:string,inputHash:string,outputHash:string,handoffPrevHash:string,handoffHash:string}> }} AgentWorkflowInfo
+ * @typedef {{ path:string, source:'tirion'|'committed'|'unavailable', loadedHash:string, committedHash:string, byteIdentical:boolean }} CheckerArtifactInfo
  * @typedef {{
  *   runId: string, startedAt: string, endedAt: string, chunksTotal: number,
  *   results: ChunkResult[], rtoSeconds: number, fingerprint: string,
  *   controlFingerprint: string, commitSha: string, checkerHash: string,
- *   manifestDigest: string, fixtureSeed: number,
+ *   manifestDigest: string, fixtureSeed: number, fixtureIdentity:string,
+ *   checkerArtifact: CheckerArtifactInfo,
  *   crash: CrashInfo, mutation: MutationInfo,
- *   checkerSource: 'tirion' | 'unavailable', sonarqube: SonarqubeInfo, agentWorkflow: AgentWorkflowInfo
+ *   checkerSource: 'tirion' | 'committed' | 'unavailable', sonarqube: SonarqubeInfo, agentWorkflow: AgentWorkflowInfo
  * }} ReceiptInput
  * @typedef {{
- *   commitSha:string, checkerHash:string, manifestDigest:string, fixtureSeed:number,
- *   sonarProject:string, sonarBranch:string, sonarRevision:string
+ *   commitSha:string, checkerHash:string, committedCheckerHash:string, checkerSource:string,
+ *   checkerArtifactMatch:boolean, manifestDigest:string, fixtureSeed:number, fixtureIdentity:string,
+ *   runId:string, sonarProject:string, sonarBranch:string, sonarRevision:string
  * }} CurrentRunEvidence
  * @typedef {ReceiptInput & {
  *   schema: 1, failed: ChunkResult[], chunksOk: number, chunksFailed: number,
@@ -67,6 +71,7 @@ export function buildReceipt(input, currentRunEvidence) {
 export function decide(receipt, currentRunEvidence) {
   const evidenceMismatches = runEvidenceMismatches(receipt, currentRunEvidence);
   const safe =
+    Number.isSafeInteger(receipt.chunksTotal) && receipt.chunksTotal > 0 &&
     receipt.results.length === receipt.chunksTotal &&
     new Set(receipt.results.map((result) => result.chunk)).size === receipt.chunksTotal &&
     receipt.chunksFailed === 0 &&
@@ -77,7 +82,9 @@ export function decide(receipt, currentRunEvidence) {
     receipt.sonarqube.issuesTotal !== null &&
     receipt.agentWorkflow.enabled === true &&
     receipt.agentWorkflow.complete === true &&
-    receipt.checkerSource === "tirion" &&
+    receipt.agentWorkflow.chainValid === true &&
+    ["tirion", "committed"].includes(receipt.checkerSource) &&
+    receipt.checkerArtifact?.byteIdentical === true &&
     evidenceMismatches.length === 0;
   return safe ? "SAFE TO RELEASE" : "DO NOT RELEASE";
 }
@@ -90,6 +97,9 @@ export function decide(receipt, currentRunEvidence) {
  */
 export function reasonFor(receipt, currentRunEvidence) {
   const reasons = [];
+  if (!Number.isSafeInteger(receipt.chunksTotal) || receipt.chunksTotal <= 0) {
+    reasons.push("chunk total must be a positive integer");
+  }
   if (receipt.results.length !== receipt.chunksTotal) {
     reasons.push(`verified ${receipt.results.length} of ${receipt.chunksTotal} chunks`);
   }
@@ -105,8 +115,8 @@ export function reasonFor(receipt, currentRunEvidence) {
   if (receipt.sonarqube.issuesTotal === null) {
     reasons.push("sonarqube issue list unavailable");
   }
-  if (!receipt.agentWorkflow.enabled || !receipt.agentWorkflow.complete) reasons.push("registered workflow roles or handoffs are incomplete");
-  if (receipt.checkerSource !== "tirion") {
+  if (!receipt.agentWorkflow.enabled || !receipt.agentWorkflow.complete || !receipt.agentWorkflow.chainValid) reasons.push("registered workflow roles, handoffs, or handoff chain are incomplete");
+  if (!['tirion', 'committed'].includes(receipt.checkerSource)) {
     reasons.push(`checker source ${receipt.checkerSource}`);
   }
   reasons.push(...runEvidenceMismatches(receipt, currentRunEvidence));
@@ -124,17 +134,43 @@ function runEvidenceMismatches(receipt, currentRunEvidence) {
     return ["current run evidence is unavailable"];
   }
   const reasons = [];
+  if (!receipt.checkerArtifact?.byteIdentical ||
+      receipt.checkerArtifact.source !== receipt.checkerSource ||
+      receipt.checkerArtifact.loadedHash !== receipt.checkerHash ||
+      receipt.checkerArtifact.committedHash !== currentRunEvidence.committedCheckerHash ||
+      currentRunEvidence.checkerArtifactMatch !== true) {
+    reasons.push("loaded checker is not byte-identical to the checker committed at the run SHA");
+  }
+  if (!['tirion', 'committed'].includes(receipt.checkerSource) || receipt.checkerSource !== currentRunEvidence.checkerSource) {
+    reasons.push(`checker source ${receipt.checkerSource} does not match the current run`);
+  }
+  if (receipt.runId !== currentRunEvidence.runId) reasons.push("receipt run id does not match the current run");
+  if (!HASH_RE.test(receipt.fixtureIdentity ?? "") || receipt.fixtureIdentity !== currentRunEvidence.fixtureIdentity) {
+    reasons.push("receipt fixture identity does not match the current run");
+  }
+  if (!receipt.mutation || receipt.mutation.commitSha !== currentRunEvidence.commitSha) reasons.push("mutation evidence commit mismatch");
+  if (receipt.mutation?.runId !== currentRunEvidence.runId) reasons.push("mutation evidence run id mismatch");
+  if (receipt.mutation?.checkerHash !== currentRunEvidence.checkerHash) reasons.push("mutation evidence checker hash mismatch");
+  if (receipt.mutation?.fixtureIdentity !== currentRunEvidence.fixtureIdentity) reasons.push("mutation evidence fixture identity mismatch");
   if (!COMMIT_RE.test(currentRunEvidence.commitSha ?? "") || receipt.commitSha !== currentRunEvidence.commitSha) {
     reasons.push("receipt commit does not match the current run");
   }
-  if (!HASH_RE.test(currentRunEvidence.checkerHash ?? "") || receipt.checkerHash !== currentRunEvidence.checkerHash) {
+  if (receipt.checkerHash !== currentRunEvidence.checkerHash || !HASH_RE.test(currentRunEvidence.checkerHash ?? "")) {
     reasons.push("receipt checker hash does not match the current run");
   }
-  if (!HASH_RE.test(currentRunEvidence.manifestDigest ?? "") || receipt.manifestDigest !== currentRunEvidence.manifestDigest) {
+  if (receipt.manifestDigest !== currentRunEvidence.manifestDigest || !HASH_RE.test(currentRunEvidence.manifestDigest ?? "")) {
     reasons.push("receipt manifest digest does not match the current run");
   }
   if (!Number.isSafeInteger(currentRunEvidence.fixtureSeed) || receipt.fixtureSeed !== currentRunEvidence.fixtureSeed) {
     reasons.push("receipt fixture seed does not match the current run");
+  }
+  if (receipt.checkerArtifact?.committedHash !== currentRunEvidence.committedCheckerHash ||
+      !HASH_RE.test(currentRunEvidence.committedCheckerHash ?? "")) {
+    reasons.push("committed checker hash does not match the current run SHA");
+  }
+  if (!COMMIT_RE.test(receipt.mutation?.commitSha ?? "") || !/^[A-Za-z0-9_.-]{1,200}$/.test(receipt.mutation?.runId ?? "") ||
+      !HASH_RE.test(receipt.mutation?.checkerHash ?? "") || !HASH_RE.test(receipt.mutation?.fixtureIdentity ?? "")) {
+    reasons.push("mutation evidence identity is invalid");
   }
   if (currentRunEvidence.sonarProject !== SONAR_PROJECT_KEY || receipt.sonarqube.project !== SONAR_PROJECT_KEY) {
     reasons.push("sonarqube project does not match the pinned project");
@@ -157,7 +193,7 @@ function runEvidenceMismatches(receipt, currentRunEvidence) {
  * @returns {string}
  */
 export function writeReceipt(dir, receipt) {
-  if (receipt.results.length !== receipt.chunksTotal ||
+  if (!Number.isSafeInteger(receipt.chunksTotal) || receipt.chunksTotal <= 0 || receipt.results.length !== receipt.chunksTotal ||
       new Set(receipt.results.map((result) => result.chunk)).size !== receipt.chunksTotal) {
     throw new Error(`refusing to write an incomplete receipt: verified ${new Set(receipt.results.map((result) => result.chunk)).size} of ${receipt.chunksTotal} chunks`);
   }

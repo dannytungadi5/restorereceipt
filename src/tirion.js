@@ -141,18 +141,40 @@ function generate(logPath, sonarqube) {
  * @returns {Promise<((restored: object, entry: object) => string) | null>}
  */
 export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube) {
-  // When set for this pass, REGEN_CHECKER asks Tirion for a fresh checker instead of reusing the committed copy.
+  let checkerSource = "committed";
   if (process.env.REGEN_CHECKER === "1" && existsSync(GENERATED)) {
     const { rmSync } = await import("node:fs");
+    const committedBytes = readFileSync(GENERATED);
     rmSync(GENERATED, { force: true });
+    let generated = false;
+    try {
+      generated = generate(logPath, sonarqube);
+    } catch {
+      generated = false;
+    }
+    const candidateBytes = generated && existsSync(GENERATED) ? readFileSync(GENERATED) : null;
+    if (!candidateBytes || !candidateBytes.equals(committedBytes)) {
+      writeFileSync(GENERATED, committedBytes);
+      checkerSource = "committed";
+      log(logPath, { phase: "tirion", action: "preserve-committed-checker", ok: true });
+    } else {
+      checkerSource = "tirion";
+    }
   }
-  if (!existsSync(GENERATED) && !generate(logPath, sonarqube)) return null;
+  if (!existsSync(GENERATED)) {
+    if (!generate(logPath, sonarqube)) return null;
+    checkerSource = "tirion";
+  }
   let mod;
+  let loadedBytes;
   try {
+    loadedBytes = readFileSync(GENERATED);
     mod = await import(`./generated/check-chunk.js?t=${Date.now()}`);
   } catch {
-    if (!generate(logPath)) return null;
+    if (!generate(logPath, sonarqube)) return null;
+    checkerSource = "tirion";
     try {
+      loadedBytes = readFileSync(GENERATED);
       mod = await import(`./generated/check-chunk.js?t=${Date.now()}`);
     } catch {
       log(logPath, { phase: "tirion", action: "load-checker", ok: false });
@@ -182,18 +204,38 @@ export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube)
   }
   log(logPath, { phase: "tirion", action: "validate-checker", ok: okGood && okBad, good: okGood, bad: okBad });
   if (!okGood || !okBad) {
+    if (checkerSource === "committed") {
+      log(logPath, { phase: "tirion", action: "validate-checker-repair", ok: false, why: "committed checker failed validation; preserved" });
+      return null;
+    }
     if (!generate(logPath, sonarqube)) return null;
+    checkerSource = "tirion";
     try {
+      loadedBytes = readFileSync(GENERATED);
       mod = await import(`./generated/check-chunk.js?t=${Date.now()}`);
       const retry = mod.checkChunk;
       if (typeof retry !== "function") return null;
+      const afterImportBytes = readFileSync(GENERATED);
       const again = retry(goodPayload, goodEntry) === "ok" && retry(badPayload, goodEntry) !== "ok";
       log(logPath, { phase: "tirion", action: "validate-checker-repair", ok: again });
-      return again ? retry : null;
+      return again && loadedBytes.equals(afterImportBytes) ? attachCheckerEvidence(retry, checkerSource, loadedBytes) : null;
     } catch {
       return null;
     }
   }
+  const afterImportBytes = readFileSync(GENERATED);
+  if (!loadedBytes.equals(afterImportBytes)) {
+    log(logPath, { phase: "tirion", action: "validate-checker", ok: false, why: "checker file changed while loading" });
+    return null;
+  }
+  return attachCheckerEvidence(check, checkerSource, loadedBytes);
+}
+
+function attachCheckerEvidence(check, source, loadedBytes) {
+  Object.defineProperties(check, {
+    source: { value: source, enumerable: true },
+    loadedHash: { value: createHash("sha256").update(loadedBytes).digest("hex"), enumerable: true },
+  });
   return check;
 }
 

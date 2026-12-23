@@ -4,12 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildReceipt, decide, writeReceipt } from "../src/receipt.js";
 import { SONAR_PROJECT_KEY } from "../src/sonar.js";
+import { fixtureIdentity } from "../src/identity.js";
 
 const evidence = {
   commitSha: "a".repeat(40),
   checkerHash: "b".repeat(64),
+  committedCheckerHash: "b".repeat(64),
+  checkerSource: "committed",
+  checkerArtifactMatch: true,
   manifestDigest: "c".repeat(64),
   fixtureSeed: 1,
+  fixtureIdentity: fixtureIdentity({ seed: 1, chunks: 40, manifestDigest: "c".repeat(64) }),
+  runId: "receipt-completeness-check",
   sonarProject: SONAR_PROJECT_KEY,
   sonarBranch: "main",
   sonarRevision: "a".repeat(40),
@@ -26,11 +32,21 @@ const base = {
   checkerHash: evidence.checkerHash,
   manifestDigest: evidence.manifestDigest,
   fixtureSeed: evidence.fixtureSeed,
+  fixtureIdentity: evidence.fixtureIdentity,
+  checkerArtifact: { path: "src/generated/check-chunk.js", source: "committed", loadedHash: evidence.checkerHash, committedHash: evidence.committedCheckerHash, byteIdentical: true },
   crash: null,
-  mutation: { total: 12, caught: 12 },
-  checkerSource: "tirion",
+  mutation: {
+    total: 12,
+    caught: 12,
+    commitSha: evidence.commitSha,
+    runId: evidence.runId,
+    checkerHash: evidence.checkerHash,
+    fixtureIdentity: evidence.fixtureIdentity,
+    mutationFixture: { seed: 7, chunks: 24, manifestDigest: "e".repeat(64), identity: fixtureIdentity({ seed: 7, chunks: 24, manifestDigest: "e".repeat(64) }) },
+  },
+  checkerSource: evidence.checkerSource,
   sonarqube: { gate: "PASSED", project: SONAR_PROJECT_KEY, branch: "main", analysisId: "analysis-1", revision: evidence.commitSha, source: "live", checkedAt: "now", analysisAt: "now", issuesTotal: 0, findings: [], conditions: [], evidenceHash: "hash" },
-  agentWorkflow: { enabled: true, complete: true, roles: ["sonar_audit", "tirion_handoff", "receipt_handoff"], handoffs: [] },
+  agentWorkflow: { enabled: true, complete: true, chainValid: true, roles: ["sonar_audit", "tirion_handoff", "receipt_handoff"], handoffs: [] },
 };
 const rows = (count) => Array.from({ length: count }, (_, index) => ({
   chunk: index + 1,

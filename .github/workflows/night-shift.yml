@@ -3,8 +3,7 @@ name: night-shift
 # The unattended shift on a GitHub-hosted runner, with the log kept as an artifact so the span is
 # provable rather than asserted.
 #
-# The checker is generated with live Sonar evidence on the first crew pass. Later crew passes reuse
-# the checker artifact from that pass.
+# The committed checker is validated before use and preserved as an artifact across both legs.
 #
 # A single job cannot hold the whole span: GitHub stops a job at 360 minutes, and the shift needs
 # more than that. So it runs as two chained legs. Leg 2 downloads the runtime artifact, fixture,
@@ -25,18 +24,42 @@ on:
           - shift
           - clean-pass
         default: shift
+      fixture_seed:
+        description: "Seed used for the clean-pass fixture"
+        required: false
+        default: "1"
 
 concurrency:
   group: ${{ inputs.mode == 'clean-pass' && 'night-shift-clean-pass' || 'night-shift' }}
   cancel-in-progress: false
+
+permissions:
+  contents: read
 
 env:
   # The generator's config lives here and is written by the setup step.
   TIRION_BIN: /home/runner/.local/bin/tirion
 
 jobs:
+  tests:
+    name: required tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.18.0"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run refusal and integrity tests
+        run: npm test
+
   leg-1:
     name: night shift leg 1
+    needs: tests
     if: ${{ inputs.mode == 'shift' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 210
@@ -56,9 +79,11 @@ jobs:
           printf '::add-mask::%s\n' "$MODEL_SERVICE"
           printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.18.0"
           cache: npm
@@ -142,7 +167,7 @@ jobs:
 
       - name: Keep the log even if the job fails
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: night-shift-runs-leg-1
           path: |
@@ -174,9 +199,11 @@ jobs:
           printf '::add-mask::%s\n' "$MODEL_SERVICE"
           printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.18.0"
           cache: npm
@@ -185,7 +212,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Take over the log from leg 1
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: night-shift-runs-leg-1
           path: .
@@ -247,7 +274,7 @@ jobs:
 
       - name: Keep the log even if the job fails
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: night-shift-runs-leg-2
           path: |
@@ -259,6 +286,7 @@ jobs:
 
   clean-pass:
     name: one clean demonstration pass
+    needs: tests
     if: ${{ inputs.mode == 'clean-pass' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -278,9 +306,11 @@ jobs:
           printf '::add-mask::%s\n' "$MODEL_SERVICE"
           printf '::add-mask::%s\n' "$TIRION_INSTALL_URL"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.18.0"
           cache: npm
@@ -334,16 +364,18 @@ jobs:
           MODEL_ID: ${{ vars.MODEL_ID }}
           MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
-          REQUIRE_SONAR_GATE: "1"
+          FIXTURE_SEED: ${{ inputs.fixture_seed }}
+          RUN_ID: clean-${{ github.run_id }}
           CLEAN_FIXTURE: "1"
         run: |
           set -euo pipefail
           node src/main.js preflight
-          REGEN_CHECKER=1 node src/main.js mutation
+          node src/main.js mutation
 
       - name: Create the clean control fingerprint
         env:
           REQUIRE_SONAR_GATE: "1"
+          FIXTURE_SEED: ${{ inputs.fixture_seed }}
         run: |
           set -euo pipefail
           CLEAN_FIXTURE=1 node src/main.js control
@@ -356,6 +388,7 @@ jobs:
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
           REQUIRE_SONAR_GATE: "1"
           ENABLE_CREW_AGENTS: "1"
+          FIXTURE_SEED: ${{ inputs.fixture_seed }}
           RUN_ID: clean-${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -370,7 +403,7 @@ jobs:
 
       - name: Keep the clean-pass evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: night-shift-clean-pass-${{ github.run_id }}
           path: |
