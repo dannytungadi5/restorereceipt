@@ -383,30 +383,43 @@ function readMutation() {
   return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { total: 0, caught: 0 };
 }
 
+const COMMIT_SHA_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+const BRANCH_NAME_RE = /^[A-Za-z0-9_.\/-]{1,100}$/;
+const FIXED_GIT_EXECUTABLE = process.platform === "win32"
+  ? "C:\\Program Files\\Git\\cmd\\git.exe"
+  : "/usr/bin/git";
+const FIXED_GIT_PATH = process.platform === "win32"
+  ? "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd"
+  : "/usr/bin:/bin";
+
 function gitValue(args) {
   try {
-    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+    return execFileSync(FIXED_GIT_EXECUTABLE, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5000,
+      env: { ...process.env, PATH: FIXED_GIT_PATH },
+    }).trim();
   } catch {
     return "";
   }
 }
 
 function resolveCommitSha() {
-  const gitHead = gitValue(["rev-parse", "HEAD"]);
   const actionSha = process.env.GITHUB_SHA?.trim() ?? "";
-  if (actionSha && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(actionSha)) return "";
-  if (gitHead && actionSha && gitHead.toLowerCase() !== actionSha.toLowerCase()) return "";
-  const commitSha = gitHead || actionSha;
-  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commitSha) ? commitSha.toLowerCase() : "";
+  if (actionSha) return COMMIT_SHA_RE.test(actionSha) ? actionSha.toLowerCase() : "";
+
+  const gitHead = gitValue(["rev-parse", "HEAD"]);
+  return COMMIT_SHA_RE.test(gitHead) ? gitHead.toLowerCase() : "";
 }
 
 function resolveBranch() {
   if (process.env.GITHUB_REF_TYPE === "tag") return "";
   const actionBranch = process.env.GITHUB_HEAD_REF?.trim() || process.env.GITHUB_REF_NAME?.trim() || "";
+  if (actionBranch) return BRANCH_NAME_RE.test(actionBranch) ? actionBranch : "";
+
   const gitBranch = gitValue(["branch", "--show-current"]);
-  if (actionBranch && gitBranch && !process.env.GITHUB_HEAD_REF && actionBranch !== gitBranch) return "";
-  const branch = actionBranch || gitBranch;
-  return /^[A-Za-z0-9_.\/-]{1,100}$/.test(branch) ? branch : "";
+  return BRANCH_NAME_RE.test(gitBranch) ? gitBranch : "";
 }
 
 main().catch((err) => {
