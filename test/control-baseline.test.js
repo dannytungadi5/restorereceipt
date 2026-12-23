@@ -58,7 +58,7 @@ test("control records a fingerprint baseline without weakening the release gate"
   assert.equal(existsSync(join(root, "runs/control/report.md")), false);
 
   const run = runCommand("run", "verification-only-test");
-  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.equal(run.status, 2, `${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /VERIFICATION ONLY \(no release decision\)/);
   assert.doesNotMatch(`${run.stdout}\n${run.stderr}`, /SAFE TO RELEASE|DO NOT RELEASE/);
   assert.equal(existsSync(join(root, "runs/verification-only-test/receipt.json")), false);
