@@ -90,7 +90,7 @@ When `src/main.js` creates a new fixture without `CLEAN_FIXTURE=1`, it plants th
 
 `runs/six-hour-leg-1.log` and `runs/six-hour-leg-2.log` are the two legs of the six-hour unattended run, copied unchanged from the artifacts of [run #5](https://github.com/dannytungadi5/restorereceipt/actions/runs/51187630798) on commit `8abe29c`.
 
-The shift ran 26 passes between 2026-12-22T22:34:40Z and 2026-12-23T04:41:27Z, 6 h 06 m 47 s of logged shift, as two chained legs of 3.05 h each. Leg 1 completed passes 1 to 13 and ended at 2026-12-23T01:37:40Z. Leg 2 started on a new runner at 2026-12-23T01:38:27Z with pass 14 and ended at 2026-12-23T04:41:27Z after pass 26. This is two runner processes handing over through the uploaded artifact, not one uninterrupted process. `runs/six-hour-leg-2.log` is the cumulative log: it repeats leg 1's lines and then continues.
+The shift ran as two chained jobs with a three-second gap between them. Leg 1 ran from 2026-12-22T22:34:06Z to 2026-12-23T01:37:47Z and leg 2 from 2026-12-23T01:37:50Z to 2026-12-23T04:41:33Z: 26 passes, 6 h 07 m wall clock. It is two runner processes handing over through the uploaded artifact, not one uninterrupted process. The segment markers inside the logs (segment 1 ends at 01:37:40Z, segment 2 starts at 01:38:27Z) record the script's own boundaries, so they differ from the gap between the jobs. `runs/six-hour-leg-2.log` is the cumulative log: it repeats leg 1's lines and then continues.
 
 ## Evidence
 
