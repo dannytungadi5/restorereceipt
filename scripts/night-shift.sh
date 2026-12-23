@@ -83,12 +83,8 @@ log_line "$(date -Is) shift ${SHIFT_ID} segment ${SEGMENT} start, ${HOURS}h, nex
 while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
   seed=$(( (PASS % 40) + 1 ))
   resuming=0
-  crew_pass=0
-  crew_mode="tools-only"
-  if [[ "$PASS" -eq 1 ]] || (( PASS >= 2 && (PASS - 2) % 4 == 0 )); then
-    crew_pass=1
-    crew_mode="Omega crew"
-  fi
+  crew_pass=1
+  crew_mode="Omega crew"
 
   if [[ -n "$ACTIVE_RUN_ID" && -f "runs/$ACTIVE_RUN_ID/checkpoint.json" ]]; then
     resuming=1

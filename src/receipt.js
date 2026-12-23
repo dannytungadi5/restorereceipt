@@ -61,6 +61,7 @@ export function decide(receipt) {
     receipt.mutation.caught === receipt.mutation.total &&
     receipt.sonarqube.gate === "PASSED" &&
     receipt.sonarqube.issuesTotal !== null &&
+    receipt.agentWorkflow.enabled === true &&
     receipt.agentWorkflow.complete === true &&
     receipt.checkerSource === "tirion";
   return safe ? "SAFE TO RELEASE" : "DO NOT RELEASE";
@@ -88,7 +89,7 @@ export function reasonFor(receipt) {
   if (receipt.sonarqube.issuesTotal === null) {
     reasons.push("sonarqube issue list unavailable");
   }
-  if (!receipt.agentWorkflow.complete) reasons.push("registered workflow roles or handoffs are incomplete");
+  if (!receipt.agentWorkflow.enabled || !receipt.agentWorkflow.complete) reasons.push("registered workflow roles or handoffs are incomplete");
   if (receipt.checkerSource !== "tirion") {
     reasons.push(`checker source ${receipt.checkerSource}`);
   }

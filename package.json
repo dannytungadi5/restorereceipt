@@ -12,7 +12,8 @@
     "control": "node src/main.js control",
     "kill-test": "bash scripts/pull-the-plug.sh",
     "receipt-check": "node scripts/receipt-completeness-check.js",
-    "mutation": "node scripts/mutation-check.js"
+    "mutation": "node scripts/mutation-check.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.9.0"
