@@ -17,6 +17,7 @@ import { appendToLog, fingerprint } from "./fingerprint.js";
 import { buildReceipt, decide, reasonFor, writeReceipt } from "./receipt.js";
 import { getChecker } from "./tirion.js";
 import { readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
+import { writeMorningReport } from "./report.js";
 
 const cmd = process.argv[2] ?? "run";
 const dataDir = "fixture/data";
@@ -242,12 +243,14 @@ async function main() {
     agentWorkflow: readAgentWorkflow(logPath),
   });
   const path = writeReceipt(runDir, receipt);
+  const reportPath = writeMorningReport(runDir, receipt, manifest, dataDir);
   const decision = decide(receipt);
 
   console.log(`run ${runId}`);
   console.log(`fingerprint ${fp}`);
   console.log(`chunks ${receipt.chunksOk}/${receipt.chunksTotal} ok, ${receipt.chunksFailed} failed`);
   console.log(`receipt ${path}`);
+  console.log(`report ${reportPath}`);
   console.log(decision);
   for (const line of reasonFor(receipt)) console.log(`- ${line}`);
   process.exit(decision === "SAFE TO RELEASE" ? 0 : 1);
