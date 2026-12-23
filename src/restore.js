@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { resolveWithin } from "./path-safety.js";
 
@@ -29,14 +29,10 @@ export function restoreChunk({ entry, runId, dataDir, targetDir, doneSet, baseDi
   const source = resolveWithin(safeDataDir, entry.file, "source chunk file");
   let failure = "";
   let raw;
-  if (!existsSync(source)) {
-    failure = "source chunk file is missing";
-  } else {
-    try {
-      raw = gunzipSync(readFileSync(source));
-    } catch {
-      failure = "source chunk could not be decompressed";
-    }
+  try {
+    raw = gunzipSync(readFileSync(source));
+  } catch (error) {
+    failure = error?.code === "ENOENT" ? "source chunk file is missing" : "source chunk could not be decompressed";
   }
 
   let parsed;
