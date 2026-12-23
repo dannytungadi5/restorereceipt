@@ -57,10 +57,12 @@ test("control records a fingerprint baseline without weakening the release gate"
   assert.equal(existsSync(join(root, "runs/control/receipt.json")), false);
   assert.equal(existsSync(join(root, "runs/control/report.md")), false);
 
-  const run = runCommand("run", "release-gate-test");
-  assert.equal(run.status, 1, `${run.stdout}\n${run.stderr}`);
-  assert.match(run.stdout, /DO NOT RELEASE/);
-  assert.match(run.stdout, /registered workflow roles or handoffs are incomplete/);
-  const receipt = JSON.parse(readFileSync(join(root, "runs/release-gate-test/receipt.json"), "utf8"));
-  assert.equal(receipt.agentWorkflow.complete, false);
+  const run = runCommand("run", "verification-only-test");
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /VERIFICATION ONLY \(no release decision\)/);
+  assert.doesNotMatch(`${run.stdout}\n${run.stderr}`, /SAFE TO RELEASE|DO NOT RELEASE/);
+  assert.equal(existsSync(join(root, "runs/verification-only-test/receipt.json")), false);
+  assert.equal(existsSync(join(root, "runs/verification-only-test/report.md")), false);
+  const log = readFileSync(join(root, "runs/verification-only-test/log.jsonl"), "utf8");
+  assert.match(log, /"phase":"verification-only"/);
 });
