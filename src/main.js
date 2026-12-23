@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveWithin } from "./path-safety.js";
 import { BATCH_SIZE, buildCrew } from "./crew.js";
 import { makeFixture } from "./fixture.js";
 import { appendToLog, fingerprint } from "./fingerprint.js";
@@ -25,26 +26,31 @@ import { SONAR_PROJECT_KEY, readSonarSnapshot, unavailableSonarSnapshot } from "
 import { writeMorningReport } from "./report.js";
 
 const cmd = process.argv[2] ?? "run";
-const dataDir = "fixture/data";
+const baseDir = process.cwd();
+const dataDir = resolveWithin(baseDir, "fixture/data", "fixture data directory");
 const startedAt = new Date().toISOString();
 const runId = process.env.RUN_ID ?? startedAt.replace(/[:.]/g, "-");
 if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(runId)) {
   console.error("RUN_ID must start with a letter or digit and use only letters, digits, dots, underscores or hyphens (max 200 characters)");
   process.exit(2);
 }
-const runDir = join("runs", cmd === "control" ? "control" : runId);
+const runDir = resolveWithin(baseDir, join("runs", cmd === "control" ? "control" : runId), "run output directory");
 mkdirSync(runDir, { recursive: true });
 
-const logPath = join(runDir, "log.jsonl");
-const checkpointPath = join(runDir, "checkpoint.json");
+const logPath = resolveWithin(baseDir, join(runDir, "log.jsonl"), "run evidence log");
+const checkpointPath = resolveWithin(baseDir, join(runDir, "checkpoint.json"), "run checkpoint");
+const manifestPath = resolveWithin(dataDir, "manifest.json", "fixture manifest");
+const controlFingerprintPath = resolveWithin(baseDir, "runs/control/fingerprint.json", "control fingerprint");
+const mutationResultPath = resolveWithin(baseDir, "runs/mutation/result.json", "mutation result");
 
 async function main() {
+  const appendRunLog = (record) => appendToLog(logPath, record, baseDir);
   const runSeed = parseRunSeed();
   if (cmd === "mutation") {
-    if (!existsSync(join(dataDir, "manifest.json"))) {
-      await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir });
+    if (!existsSync(manifestPath)) {
+      await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir, baseDir });
     }
-    const runManifestBytes = readFileSync(join(dataDir, "manifest.json"));
+    const runManifestBytes = readFileSync(manifestPath);
     const runManifest = JSON.parse(runManifestBytes.toString("utf8"));
     await validateManifestIdentity(runManifestBytes, runManifest, runSeed);
     const runFixtureIdentity = fixtureIdentity({ seed: runSeed, chunks: runManifest.chunks, manifestDigest: sha256Hex(runManifestBytes) });
@@ -57,9 +63,9 @@ async function main() {
     process.exit(res.status ?? 1);
   }
 
-  if (!existsSync(join(dataDir, "manifest.json"))) {
+  if (!existsSync(manifestPath)) {
     console.error("no fixture; generating one");
-    await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir });
+    await makeFixture({ seed: runSeed, chunks: 40, outDir: dataDir, baseDir });
     // A fresh fixture comes with the three documented corruptions planted, so a clean clone
     // reproduces the demo. CLEAN_FIXTURE=1 leaves it intact.
     if (process.env.CLEAN_FIXTURE !== "1") {
@@ -69,14 +75,14 @@ async function main() {
       else console.error(planted.stdout.trim());
     }
   }
-  const manifestBytes = readFileSync(join(dataDir, "manifest.json"));
+  const manifestBytes = readFileSync(manifestPath);
   const manifestDigest = sha256Hex(manifestBytes);
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   await validateManifestIdentity(manifestBytes, manifest, runSeed);
   const runFixtureIdentity = fixtureIdentity({ seed: runSeed, chunks: manifest.chunks, manifestDigest });
   const commitSha = resolveCommitSha();
   const branch = resolveBranch(commitSha);
-  const targetDir = join(runDir, "target");
+  const targetDir = resolveWithin(baseDir, join(runDir, "target"), "run target directory");
   mkdirSync(targetDir, { recursive: true });
 
   let sonarqube;
@@ -94,7 +100,8 @@ async function main() {
     console.error(`Sonar quality gate is ${sonarqube.gate}; refusing to start the run.`);
     process.exit(2);
   }
-  const check = await getChecker(join(runDir, "tirion-calls.jsonl"), sonarqube);
+  const checkerLogPath = resolveWithin(baseDir, join(runDir, "tirion-calls.jsonl"), "checker call log");
+  const check = await getChecker(checkerLogPath, sonarqube, baseDir);
   const checkerHash = check?.loadedHash ?? generatedCheckerHash();
   const committedCheckerBytes = committedFileBytes(commitSha, CHECKER_PATH);
   const committedCheckerHash = committedCheckerBytes ? sha256Hex(committedCheckerBytes) : "";
@@ -124,11 +131,11 @@ async function main() {
   };
   const releaseEvidence = process.env.ENABLE_CREW_AGENTS === "1" && cmd !== "control"
     ? {
-        controlFingerprint: readControlFingerprint("runs/control/fingerprint.json", currentRunEvidence),
-        mutation: readMutation(runId, currentRunEvidence),
+        controlFingerprint: readControlFingerprint(controlFingerprintPath, currentRunEvidence, baseDir),
+        mutation: readMutation(runId, currentRunEvidence, baseDir),
       }
     : null;
-  appendToLog(logPath, {
+  appendRunLog({
     ts: new Date().toISOString(),
     phase: "start",
     runId,
@@ -151,7 +158,7 @@ async function main() {
 
   if (!check) {
     // Without the registered crew, this run cannot make a release decision.
-    appendToLog(logPath, { ts: new Date().toISOString(), phase: "refusal", reason: "checker unavailable; no receipt written" });
+    appendRunLog({ ts: new Date().toISOString(), phase: "refusal", reason: "checker unavailable; no receipt written" });
     if (process.env.ENABLE_CREW_AGENTS === "1") console.error("DO NOT RELEASE");
     else console.error("VERIFICATION ONLY");
     console.error("No verification checker is available; no receipt was written because no chunks were verified.");
@@ -168,8 +175,8 @@ async function main() {
     throw new Error("invalid saved checkpoint; refusing to resume");
   }
   if (resumed) {
-    validateCheckpointChain(logPath, saved, runIdentity);
-    readHandoffChainHead(logPath, runIdentity);
+    validateCheckpointChain(logPath, saved, runIdentity, baseDir);
+    readHandoffChainHead(logPath, runIdentity, baseDir);
   }
   const before = saved?.checkpoint ?? null;
   const workflowInput = resumed
@@ -184,6 +191,7 @@ async function main() {
     runId,
     dataDir,
     targetDir,
+    baseDir,
     check,
     logPath,
     checkpointPath,
@@ -201,7 +209,7 @@ async function main() {
     const { chainStep } = await import("./fingerprint.js");
     const replayedVerifyIds = new Set();
     let replayHead = chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" });
-    for (const rec of readLogRows(logPath)) {
+    for (const rec of readLogRows(logPath, baseDir)) {
       if (rec.phase === "restore") {
         if (state.doneSet.has(rec.chunkId)) throw new Error("restore log replay contains a duplicate chunk; refusing to resume");
         state.doneSet.add(rec.chunkId);
@@ -219,7 +227,7 @@ async function main() {
       }
     }
     killedAtChunk = checkpointLastVerifiedChunk(before, manifest, state.verifiedSet, BATCH_SIZE);
-    appendToLog(logPath, {
+    appendRunLog({
       ts: new Date().toISOString(),
       phase: "resume",
       fromSuperstep: before?.superstep ?? null,
@@ -238,7 +246,7 @@ async function main() {
     executionError = err;
   }
   if (executionError || (finalOutput?.status && finalOutput.status !== "succeeded")) {
-    appendToLog(logPath, {
+    appendRunLog({
       ts: new Date().toISOString(),
       phase: "workflow",
       status: executionError ? "error" : finalOutput.status,
@@ -250,7 +258,7 @@ async function main() {
   const maxRecoveryAttempts = 3;
   while (missingVerificationIds(manifest, state).length > 0 && recoveryAttempt < maxRecoveryAttempts) {
     const recoveryPlan = makeRecoveryPlan(manifest, state, recoveryAttempt + 1);
-    appendToLog(logPath, {
+    appendRunLog({
       ts: new Date().toISOString(),
       phase: "resume-recovery",
       attempt: recoveryPlan.attempt,
@@ -262,6 +270,7 @@ async function main() {
       runId,
       dataDir,
       targetDir,
+      baseDir,
       check,
       logPath,
       checkpointPath,
@@ -279,7 +288,7 @@ async function main() {
     }
     recoveryAttempt = recoveryPlan.attempt;
     if (executionError || (finalOutput?.status && finalOutput.status !== "succeeded")) {
-      appendToLog(logPath, {
+      appendRunLog({
         ts: new Date().toISOString(),
         phase: "workflow-recovery",
         attempt: recoveryAttempt,
@@ -315,8 +324,10 @@ async function main() {
   const fp = fingerprint(ordered.map((r) => ({ chunkId: r.chunk, status: r.status, digest: r.digest })), head);
 
   if (cmd === "control") {
-    mkdirSync("runs/control", { recursive: true });
-    writeFileSync("runs/control/fingerprint.json", `${JSON.stringify({
+    const controlPath = resolveWithin(baseDir, "runs/control", "control output directory");
+    const controlPathFile = resolveWithin(controlPath, "fingerprint.json", "control fingerprint");
+    mkdirSync(controlPath, { recursive: true });
+    writeFileSync(controlPathFile, `${JSON.stringify({
       fingerprint: fp,
       commitSha,
       checkerHash,
@@ -336,9 +347,9 @@ async function main() {
     return;
   }
 
-  const agentWorkflow = readAgentWorkflow(logPath, runIdentity);
+  const agentWorkflow = readAgentWorkflow(logPath, runIdentity, baseDir);
   if (!agentWorkflow.enabled) {
-    appendToLog(logPath, {
+    appendRunLog({
       ts: new Date().toISOString(),
       phase: "verification-only",
       chunksVerified: ordered.length,
@@ -376,8 +387,8 @@ async function main() {
     sonarqube,
     agentWorkflow,
   }, currentRunEvidence);
-  const path = writeReceipt(runDir, receipt);
-  const reportPath = writeMorningReport(runDir, receipt, manifest, dataDir);
+  const path = writeReceipt(runDir, receipt, baseDir);
+  const reportPath = writeMorningReport(runDir, receipt, manifest, dataDir, baseDir);
   const decision = decide(receipt, currentRunEvidence);
 
   console.log(`run ${runId}`);
@@ -437,11 +448,11 @@ function validateCheckpointPlan(plan, manifest) {
 }
 
 /* Sonar state is fetched live for each run. No file or environment override can make a failed gate look green. */
-function readAgentWorkflow(path, runIdentity) {
+function readAgentWorkflow(path, runIdentity, baseDir) {
   const records = [];
   let chainValid = false;
   try {
-    const rows = readLogRows(path);
+    const rows = readLogRows(path, baseDir);
     records.push(...rows.filter((item) => item.phase === "agent-handoff"));
     chainValid = validateHandoffs(records, runIdentity).valid;
   } catch {
@@ -452,8 +463,8 @@ function readAgentWorkflow(path, runIdentity) {
   return { enabled: process.env.ENABLE_CREW_AGENTS === "1", complete, roles: chain.roles, handoffs: records, chainValid };
 }
 
-function readMutation(expectedRunId, currentRunEvidence) {
-  const path = "runs/mutation/result.json";
+function readMutation(expectedRunId, currentRunEvidence, baseDir) {
+  const path = resolveWithin(baseDir, mutationResultPath, "mutation result");
   if (!existsSync(path)) throw new Error("mutation evidence is missing; refusing a release decision");
   const result = JSON.parse(readFileSync(path, "utf8"));
   return assertMutationEvidence(result, {
@@ -480,7 +491,7 @@ async function validateManifestIdentity(manifestBytes, manifest, runSeed) {
   if (manifest.seed !== runSeed) throw new Error("run seed does not match the fixture manifest; refusing to run");
   const temporary = mkdtempSync(join(tmpdir(), "restorereceipt-manifest-"));
   try {
-    await makeFixture({ seed: runSeed, chunks: manifest.chunks, outDir: temporary });
+    await makeFixture({ seed: runSeed, chunks: manifest.chunks, outDir: temporary, baseDir: tmpdir() });
     const expectedBytes = readFileSync(join(temporary, "manifest.json"));
     if (sha256Hex(expectedBytes) !== sha256Hex(manifestBytes)) {
       throw new Error("fixture manifest digest does not match the manifest regenerated from the run seed");

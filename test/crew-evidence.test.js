@@ -51,3 +51,12 @@ test("a SIGKILL after a crew checkpoint resumes to SAFE with killedAtChunk in th
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("crew resume worker refuses a root outside the temporary directory", () => {
+  const outside = join(tmpdir(), "..", `crew-worker-escape-${process.pid}`);
+  assert.equal(existsSync(outside), false);
+  const result = spawnSync(process.execPath, [worker, "start", outside], { cwd: projectRoot, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(`${result.stdout}\n${result.stderr}`, /path escapes the trusted base directory/);
+  assert.equal(existsSync(outside), false);
+});

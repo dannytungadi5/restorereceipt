@@ -69,7 +69,7 @@ node src/main.js mutation
 REGEN_CHECKER=1 ENABLE_CREW_AGENTS=1 node src/main.js run
 ```
 
-`RUN_ID` must start with a letter or digit and contain only letters, digits, dots, underscores or hyphens, up to 200 characters. The mutation result and release run must use the same `RUN_ID`; the run refuses if they do not match. `control` records the baseline at `runs/control/fingerprint.json`.
+`RUN_ID` must start with a letter or digit and contain only letters, digits, dots, underscores or hyphens, up to 200 characters; its run artifacts are confined to `runs/`. The mutation result and release run must use the same `RUN_ID`; the run refuses if they do not match. `control` records the baseline at `runs/control/fingerprint.json`. The fixture CLI's `--out-dir` and `FIXTURE_DIR` must stay within the current working directory; the command above uses `fixture/data`.
 
 A clean-run example captured from commit `48140b7de31e984fca89c21e2bbed52d2a50b4e5` is in `examples/clean-run-48140b7/receipt.json` and `examples/clean-run-48140b7/report.md`. It records **SAFE TO RELEASE**, 40/40 chunks, and fingerprint `966bed9281605a407a5cfe0cfc89f38037a6bbd11d083d48143cb776abb345fe`. This is a sample from that commit, not the result for a later commit.
 

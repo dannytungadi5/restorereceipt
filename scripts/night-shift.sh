@@ -19,6 +19,16 @@ fi
 mkdir -p runs/shift-state
 STATE=runs/shift-state/state.json
 LOG=${NIGHT_SHIFT_LOG:-runs/night-shift.log}
+LOG=$(node --input-type=module - "$PWD" "$LOG" <<'NODE'
+import { resolveWithin } from "./src/path-safety.js";
+try {
+  console.log(resolveWithin(process.argv[2], process.argv[3], "night shift log"));
+} catch (error) {
+  console.error(error.message);
+  process.exit(2);
+}
+NODE
+) || { echo "refusing night shift log path" >&2; exit 2; }
 log_line() { printf '%s\n' "$*" | tee -a "$LOG"; }
 now_epoch=$(date +%s)
 SHIFT_COMMIT_SHA=$(git rev-parse HEAD)
@@ -36,10 +46,21 @@ if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
     echo "continuation requested but the shift state artifact is missing" >&2
     exit 2
   fi
-  mapfile -t values < <(node - "$STATE" <<'NODE'
-const fs = require('node:fs');
-const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const safeRunId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(value);
+  state_values=$(node --input-type=module - "$STATE" "$PWD" <<'NODE'
+import fs from "node:fs";
+import { resolveWithin } from "./src/path-safety.js";
+const projectRoot = process.argv[3];
+const statePath = resolveWithin(projectRoot, process.argv[2], "shift state file");
+const s = JSON.parse(fs.readFileSync(statePath, "utf8"));
+const safeRunId = value => {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(value)) return false;
+  try {
+    resolveWithin(projectRoot, `runs/${value}`, "shift run directory");
+    return true;
+  } catch {
+    return false;
+  }
+};
 if (s.schema !== 2 || !safeRunId(s.shiftId) || !Number.isInteger(s.nextPass) || s.nextPass < 1 ||
     !(s.activeRunId === null || s.activeRunId === undefined || safeRunId(s.activeRunId)) ||
     !Number.isSafeInteger(s.activeSeed) || s.activeSeed < 0 ||
@@ -48,7 +69,8 @@ if (s.schema !== 2 || !safeRunId(s.shiftId) || !Number.isInteger(s.nextPass) || 
     !/^[a-f0-9]{40}$/i.test(s.commitSha ?? '')) throw new Error('invalid shift state or missing recorded run identity');
 for (const value of [s.shiftId, s.startedAt, s.nextPass, s.activeRunId ?? '', s.activeSeed ?? '', s.completedSeconds ?? 0, s.segment ?? 0, s.commitSha ?? '', s.activeManifestDigest ?? '', s.activeCheckerHash ?? '']) console.log(value);
 NODE
-  )
+  ) || { echo "invalid shift state or path; refusing to continue" >&2; exit 2; }
+  mapfile -t values <<< "$state_values"
   SHIFT_ID=${values[0]}
   SHIFT_STARTED_AT=${values[1]}
   PASS=${values[2]}

@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { resolveWithin } from "./path-safety.js";
 
 /**
  * @typedef {{
  *   id: string, table: string, file: string, sha256: string, rows: number
  * }} ChunkEntry
- * @typedef {{ entry: ChunkEntry, runId: string, dataDir: string, targetDir: string, doneSet: Set<string> }} RestoreArgs
+ * @typedef {{ entry: ChunkEntry, runId: string, dataDir: string, targetDir: string, doneSet: Set<string>, baseDir: string }} RestoreArgs
  * @typedef {{
  *   chunkId: string, table?: string, status: 'skipped' | 'restored',
  *   idempotencyKey: string, bytes?: number, rows?: number
@@ -19,12 +19,14 @@ import { gunzipSync } from "node:zlib";
  * @param {RestoreArgs} args
  * @returns {RestoreResult}
  */
-export function restoreChunk({ entry, runId, dataDir, targetDir, doneSet }) {
+export function restoreChunk({ entry, runId, dataDir, targetDir, doneSet, baseDir }) {
+  const safeDataDir = resolveWithin(baseDir, dataDir, "restore source directory");
+  const safeTargetDir = resolveWithin(baseDir, targetDir, "restore target directory");
   const idempotencyKey = createHash("sha256").update(`${runId}:${entry.id}`).digest("hex");
   if (doneSet.has(entry.id)) {
     return { chunkId: entry.id, status: "skipped", idempotencyKey };
   }
-  const source = join(dataDir, entry.file);
+  const source = resolveWithin(safeDataDir, entry.file, "source chunk file");
   let failure = "";
   let raw;
   if (!existsSync(source)) {
@@ -51,7 +53,7 @@ export function restoreChunk({ entry, runId, dataDir, targetDir, doneSet }) {
   if (failure) parsed = { __restoreError: failure };
 
   mkdirSync(targetDir, { recursive: true });
-  const target = join(targetDir, `chunk-${entry.id}.json`);
+  const target = resolveWithin(safeTargetDir, `chunk-${entry.id}.json`, "restore target file");
   const tmp = `${target}.tmp`;
   writeFileSync(tmp, JSON.stringify(parsed));
   renameSync(tmp, target);

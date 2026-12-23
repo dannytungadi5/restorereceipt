@@ -69,17 +69,17 @@ const noMutationRun = buildReceipt({ ...base, mutation: { total: 0, caught: 0 },
 assert.equal(noMutationRun.decision, "DO NOT RELEASE", "an unrun mutation set must not pass by comparing 0 with 0");
 const dir = mkdtempSync(join(tmpdir(), "receipt-completeness-"));
 try {
-  assert.throws(() => writeReceipt(dir, partial), /incomplete receipt/);
+  assert.throws(() => writeReceipt(dir, partial, tmpdir()), /incomplete receipt/);
   const full = buildReceipt({ ...base, results: rows(40) }, evidence);
   assert.equal(full.decision, "SAFE TO RELEASE", "a complete, otherwise-passing receipt remains eligible");
-  const fullPath = writeReceipt(dir, full);
+  const fullPath = writeReceipt(dir, full, tmpdir());
   assert.equal(JSON.parse(readFileSync(fullPath, "utf8")).results.length, 40);
   const corruptResults = rows(40);
   corruptResults[0] = { ...corruptResults[0], status: "corrupt", error: "source chunk could not be decompressed" };
   const rejected = buildReceipt({ ...base, results: corruptResults }, evidence);
   assert.equal(rejected.decision, "DO NOT RELEASE");
   assert.equal(rejected.failed[0].error, "source chunk could not be decompressed");
-  const rejectedPath = writeReceipt(dir, rejected);
+  const rejectedPath = writeReceipt(dir, rejected, tmpdir());
   assert.equal(JSON.parse(readFileSync(rejectedPath, "utf8")).decision, "DO NOT RELEASE");
 } finally {
   rmSync(dir, { recursive: true, force: true });

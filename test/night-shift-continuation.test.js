@@ -12,9 +12,11 @@ const commitSha = "a".repeat(40);
 function makeShiftRepo() {
   const root = mkdtempSync(join(tmpdir(), "night-shift-state-"));
   mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, "src"), { recursive: true });
   mkdirSync(join(root, "runs", "shift-state"), { recursive: true });
   mkdirSync(join(root, "bin"), { recursive: true });
   copyFileSync(new URL("../scripts/night-shift.sh", import.meta.url), join(root, "scripts", "night-shift.sh"));
+  copyFileSync(new URL("../src/path-safety.js", import.meta.url), join(root, "src", "path-safety.js"));
   const gitShim = join(root, "bin", "git");
   writeFileSync(gitShim, `#!/usr/bin/env bash\nprintf '%s\\n' '${commitSha}'\n`);
   chmodSync(gitShim, 0o755);

@@ -57,11 +57,11 @@ test("checkpoint replay requires the final saved checkpoint to match the chained
       checkpoint: { superstep: summary.superstep, completedNodeIds: summary.completedNodeIds, nextNodeIds: summary.nextNodeIds, state: { input: workflowInput } },
       checkpointChain: { previousHash: chain.checkpointPrevHash, hash: chain.checkpointHash, summary },
     };
-    assert.equal(validateCheckpointChain(path, saved, runIdentity), chain.checkpointHash);
+    assert.equal(validateCheckpointChain(path, saved, runIdentity, root), chain.checkpointHash);
     const changedInput = { ...saved, checkpoint: { ...saved.checkpoint, state: { input: { ...workflowInput, sonarqubeWorkflowInput: "changed" } } } };
-    assert.throws(() => validateCheckpointChain(path, changedInput, runIdentity), /does not match the checked checkpoint chain/);
+    assert.throws(() => validateCheckpointChain(path, changedInput, runIdentity, root), /does not match the checked checkpoint chain/);
   const changed = { ...saved, checkpointChain: { ...saved.checkpointChain, hash: "0".repeat(64) } };
-    assert.throws(() => validateCheckpointChain(path, changed, runIdentity), /does not match the checked checkpoint chain/);
+    assert.throws(() => validateCheckpointChain(path, changed, runIdentity, root), /does not match the checked checkpoint chain/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

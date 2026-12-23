@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { resolveWithin } from "../src/path-safety.js";
 import { echoModel } from "@future-agi/omega-core";
 import { BATCH_SIZE, buildCrew } from "../src/crew.js";
 import { fixtureIdentity, sha256Hex } from "../src/identity.js";
@@ -11,13 +12,15 @@ import { makeFixture } from "../src/fixture.js";
 import { SONAR_PROJECT_KEY } from "../src/sonar.js";
 
 const mode = process.argv[2];
-const root = process.argv[3];
-if (!root || !["start", "resume"].includes(mode)) throw new Error("usage: crew-resume-worker.js start|resume RUN_DIR");
-const dataDir = join(root, "data");
-const targetDir = join(root, "target");
-const runDir = join(root, "run");
-const logPath = join(runDir, "log.jsonl");
-const checkpointPath = join(runDir, "checkpoint.json");
+const inputRoot = process.argv[3];
+if (!inputRoot || !["start", "resume"].includes(mode)) throw new Error("usage: crew-resume-worker.js start|resume RUN_DIR");
+const baseDir = tmpdir();
+const root = resolveWithin(baseDir, inputRoot, "test worker root");
+const dataDir = resolveWithin(root, "data", "test fixture directory");
+const targetDir = resolveWithin(root, "target", "test target directory");
+const runDir = resolveWithin(root, "run", "test run directory");
+const logPath = resolveWithin(runDir, "log.jsonl", "test run log");
+const checkpointPath = resolveWithin(runDir, "checkpoint.json", "test checkpoint");
 const runId = "crew-sigkill-resume-test";
 const runIdentity = { commitSha: "a".repeat(40), fixtureSeed: 1, checkerHash: "b".repeat(64) };
 const mutationDetail = Array.from({ length: 12 }, (_, index) => {
@@ -37,7 +40,7 @@ function snapshot(checkedAt, evidenceHash, analysisId) {
 function crewOptions(manifest, sonarqubeWorkflowInput, state, plan, maxSupersteps) {
   const check = (restored, entry) => restored.sha256 === entry.sha256 ? "ok" : "drifted";
   return {
-    manifest, runId, dataDir, targetDir, check, logPath, checkpointPath,
+    manifest, runId, dataDir, targetDir, baseDir, check, logPath, checkpointPath,
     sonarqubeWorkflowInput, runIdentity, enableAgents: true,
     modelProvider: echoModel("shift-model"), state, checkpointPlan: plan,
     ...(maxSupersteps === undefined ? {} : { maxSupersteps }),
@@ -68,7 +71,7 @@ function replayState(rows) {
 
 async function start() {
   mkdirSync(runDir, { recursive: true });
-  const manifest = await makeFixture({ seed: 1, chunks: 1, outDir: dataDir });
+  const manifest = await makeFixture({ seed: 1, chunks: 1, outDir: dataDir, baseDir });
   const current = snapshot("before-kill", "c".repeat(64), "analysis-first");
   const workflowInput = { startedAt: "2026-12-23T00:00:00.000Z", sonarqubeWorkflowInput: JSON.stringify(current) };
   const crew = buildCrew({
@@ -85,22 +88,23 @@ async function start() {
   if (!saved.checkpoint.completedNodeIds.includes("verify_batch_0") || !saved.checkpoint.nextNodeIds.includes("receipt_handoff")) {
     throw new Error("workflow checkpoint is not the expected post-verify, pre-receipt point");
   }
-  writeFileSync(join(root, "ready.json"), JSON.stringify(saved.checkpoint));
+  writeFileSync(resolveWithin(root, "ready.json", "test readiness marker"), JSON.stringify(saved.checkpoint));
   setInterval(() => {}, 1000);
 }
 
 async function resume() {
-  const manifest = JSON.parse(readFileSync(join(dataDir, "manifest.json"), "utf8"));
-  const manifestBytes = readFileSync(join(dataDir, "manifest.json"));
+  const manifestPath = resolveWithin(dataDir, "manifest.json", "test fixture manifest");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const manifestBytes = readFileSync(manifestPath);
   const manifestDigest = sha256Hex(manifestBytes);
   const runFixtureIdentity = fixtureIdentity({ seed: 1, chunks: manifest.chunks, manifestDigest });
   const saved = JSON.parse(readFileSync(checkpointPath, "utf8"));
-  validateCheckpointChain(logPath, saved, runIdentity);
-  readHandoffChainHead(logPath, runIdentity);
+  validateCheckpointChain(logPath, saved, runIdentity, baseDir);
+  readHandoffChainHead(logPath, runIdentity, baseDir);
   const crashCheckpoint = saved.checkpoint;
   const workflowInput = crashCheckpoint.state.input;
   if (typeof workflowInput?.sonarqubeWorkflowInput !== "string") throw new Error("checkpoint has no stable Sonar input");
-  const state = replayState(readLogRows(logPath));
+  const state = replayState(readLogRows(logPath, baseDir));
   const killedAtChunk = checkpointLastVerifiedChunk(crashCheckpoint, manifest, state.verifiedSet, BATCH_SIZE);
   if (killedAtChunk !== 1) throw new Error("test kill point was not recorded as chunk 1");
 
@@ -114,10 +118,10 @@ async function resume() {
   });
   if (result.status !== "succeeded") throw new Error(`resumed crew did not succeed: ${result.status}`);
 
-  const handoffs = readLogRows(logPath).filter((row) => row.phase === "agent-handoff");
+  const handoffs = readLogRows(logPath, baseDir).filter((row) => row.phase === "agent-handoff");
   const chain = validateHandoffs(handoffs, runIdentity);
   if (!chain.valid || !chain.complete) throw new Error("resumed handoff chain is incomplete");
-  if (readCheckpointChainHead(logPath, runIdentity).length !== 64) throw new Error("resumed checkpoint chain is invalid");
+  if (readCheckpointChainHead(logPath, runIdentity, baseDir).length !== 64) throw new Error("resumed checkpoint chain is invalid");
 
   const ordered = [...crew.state.results].sort((a, b) => a.chunk - b.chunk);
   if (ordered.length !== manifest.chunks) throw new Error(`resumed result count ${ordered.length} does not match ${manifest.chunks}`);
@@ -148,8 +152,8 @@ async function resume() {
     agentWorkflow: { enabled: true, complete: chain.complete, chainValid: chain.valid, roles: chain.roles, handoffs },
   }, currentRunEvidence);
   if (receipt.decision !== "SAFE TO RELEASE") throw new Error(`resumed receipt refused: ${receipt.decision}`);
-  writeReceipt(runDir, receipt);
-  writeMorningReport(runDir, receipt, manifest, dataDir);
+  writeReceipt(runDir, receipt, baseDir);
+  writeMorningReport(runDir, receipt, manifest, dataDir, baseDir);
 }
 
 if (mode === "start") await start();

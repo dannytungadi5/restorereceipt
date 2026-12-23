@@ -9,23 +9,26 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { resolveWithin } from "../src/path-safety.js";
 
-const dataDir = "fixture/data";
-const manifest = JSON.parse(readFileSync(join(dataDir, "manifest.json"), "utf8"));
+const baseDir = process.cwd();
+const dataDir = resolveWithin(baseDir, "fixture/data", "corruption fixture directory");
+const manifestPath = resolveWithin(dataDir, "manifest.json", "corruption fixture manifest");
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const byId = new Map(manifest.entries.map((e) => [e.id, e]));
 
 /** @param {number} id */
 const rowsOf = (id) => {
   const entry = byId.get(id);
   if (!entry) throw new Error(`no chunk ${id}`);
-  return JSON.parse(gunzipSync(readFileSync(join(dataDir, entry.file))).toString("utf8"));
+  const entryPath = resolveWithin(dataDir, entry.file, "corruption source chunk");
+  return JSON.parse(gunzipSync(readFileSync(entryPath)).toString("utf8"));
 };
 
 const write = (id, rows) => {
   const entry = byId.get(id);
-  writeFileSync(join(dataDir, entry.file), gzipSync(Buffer.from(JSON.stringify(rows))));
+  writeFileSync(resolveWithin(dataDir, entry.file, "corruption target chunk"), gzipSync(Buffer.from(JSON.stringify(rows))));
 };
 
 const planted = [];
@@ -52,7 +55,7 @@ const planted = [];
 {
   const id = 33;
   const entry = byId.get(id);
-  writeFileSync(join(dataDir, entry.file), gzipSync(Buffer.from(JSON.stringify({ broken: true }))));
+  writeFileSync(resolveWithin(dataDir, entry.file, "corruption target chunk"), gzipSync(Buffer.from(JSON.stringify({ broken: true }))));
   planted.push({ chunk: id, table: entry.table, kind: "corrupt", note: "payload is an object, not the expected row array" });
 }
 
@@ -71,6 +74,6 @@ const doc = [
   "",
 ].join("\n");
 
-writeFileSync("fixture/corruptions.md", doc);
-writeFileSync("fixture/corruptions.json", JSON.stringify({ set: digest, planted }, null, 2));
+writeFileSync(resolveWithin(baseDir, "fixture/corruptions.md", "corruption description"), doc);
+writeFileSync(resolveWithin(baseDir, "fixture/corruptions.json", "corruption data"), JSON.stringify({ set: digest, planted }, null, 2));
 console.log(`planted ${planted.length} corruptions: ${planted.map((p) => `${p.chunk}/${p.kind}`).join(", ")}`);

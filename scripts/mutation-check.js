@@ -18,6 +18,7 @@ import { fixtureIdentity, resolveBranch, resolveCommitSha, sha256Hex } from "../
 import { readSonarSnapshot } from "../src/sonar.js";
 import { EXPECTED_STATUS_BY_KIND } from "../src/mutation-evidence.js";
 import { verifyChunk } from "../src/verify.js";
+import { resolveWithin } from "../src/path-safety.js";
 
 const runId = process.env.RUN_ID ?? "";
 const checkoutCommitSha = resolveCommitSha();
@@ -28,15 +29,17 @@ if (commitSha !== checkoutCommitSha || !/^[A-Za-z0-9_.-]{1,200}$/.test(runId) ||
     !/^[a-f0-9]{64}$/i.test(runFixtureIdentity)) {
   throw new Error("mutation evidence requires the current run, commit and fixture identity");
 }
-const work = "runs/mutation";
-const dataDir = join(work, "data");
-const targetDir = join(work, "target");
+const baseDir = process.cwd();
+const work = resolveWithin(baseDir, "runs/mutation", "mutation work directory");
+const dataDir = resolveWithin(baseDir, join(work, "data"), "mutation fixture directory");
+const targetDir = resolveWithin(baseDir, join(work, "target"), "mutation target directory");
+const resultPath = resolveWithin(work, "result.json", "mutation result");
 rmSync(work, { recursive: true, force: true });
 mkdirSync(work, { recursive: true });
 mkdirSync(targetDir, { recursive: true });
 
-const manifest = await makeFixture({ seed: 7, chunks: 24, outDir: dataDir });
-const mutationManifestDigest = sha256Hex(readFileSync(join(dataDir, "manifest.json")));
+const manifest = await makeFixture({ seed: 7, chunks: 24, outDir: dataDir, baseDir });
+const mutationManifestDigest = sha256Hex(readFileSync(resolveWithin(dataDir, "manifest.json", "mutation manifest")));
 const mutationFixture = {
   seed: manifest.seed,
   chunks: manifest.chunks,
@@ -64,7 +67,7 @@ for (let i = 0; i < 12; i += 1) {
   const entry = manifest.entries[slot];
   used.add(entry.id);
   const kind = kinds[i % kinds.length];
-  const file = join(dataDir, entry.file);
+  const file = resolveWithin(dataDir, entry.file, "mutation source chunk");
   const { gunzipSync } = await import("node:zlib");
   const rows = JSON.parse(gunzipSync(readFileSync(file)).toString("utf8"));
   const good = rows;
@@ -82,12 +85,12 @@ for (let i = 0; i < 12; i += 1) {
   cases.push({ entry, kind, originalRows: good.length });
 }
 
-const logPath = join(work, "tirion-calls.jsonl");
+const logPath = resolveWithin(work, "tirion-calls.jsonl", "mutation checker log");
 const actionBranch = resolveBranch(commitSha);
 const sonarqube = process.env.REGEN_CHECKER === "1"
   ? await readSonarSnapshot({ branch: actionBranch, commitSha })
   : undefined;
-const check = await getChecker(logPath, sonarqube);
+const check = await getChecker(logPath, sonarqube, baseDir);
 if (!check) {
   const out = {
     total: cases.length,
@@ -99,7 +102,7 @@ if (!check) {
     runFixtureIdentity,
     mutationFixture,
   };
-  writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
+  writeFileSync(resultPath, JSON.stringify(out, null, 2));
   console.log(JSON.stringify(out));
   process.exit(1);
 }
@@ -109,8 +112,8 @@ const detail = [];
 for (const { entry, kind } of cases) {
   // Restore the mutated chunk the same way the crew would, then judge it.
   const { restoreChunk } = await import("../src/restore.js");
-  restoreChunk({ entry, runId: "mutation", dataDir, targetDir, doneSet: new Set() });
-  const result = verifyChunk({ entry, targetDir, check });
+  restoreChunk({ entry, runId: "mutation", dataDir, targetDir, doneSet: new Set(), baseDir });
+  const result = verifyChunk({ entry, targetDir, check, baseDir });
   const expectedStatus = EXPECTED_STATUS_BY_KIND[kind];
   const hit = result.status === expectedStatus;
   if (hit) caught += 1;
@@ -129,7 +132,7 @@ const out = {
   set: createHash("sha256").update(JSON.stringify(detail)).digest("hex").slice(0, 16),
   detail,
 };
-writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
+writeFileSync(resultPath, JSON.stringify(out, null, 2));
 console.log(`mutation set: caught ${caught}/${cases.length}`);
 for (const d of detail) console.log(`  chunk ${d.chunk} ${d.kind} -> ${d.status} ${d.caught ? "caught" : "MISSED"}`);
 process.exit(caught === cases.length ? 0 : 1);

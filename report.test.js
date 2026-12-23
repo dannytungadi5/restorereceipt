@@ -29,7 +29,7 @@ test("report orders the decision and fixture-only RTO before per-chunk actions",
     ],
   };
 
-  const report = renderMorningReport(receipt, manifest, dataDir);
+  const report = renderMorningReport(receipt, manifest, dataDir, root);
   assert.ok(report.indexOf("Decision:") < report.indexOf("Restore time:"));
   assert.ok(report.indexOf("Restore time:") < report.indexOf("Chunk 1"));
   assert.match(report, /Restore time: <1 s\. Fixture-only measurement/);

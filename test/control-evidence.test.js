@@ -21,10 +21,11 @@ test("control baseline is accepted only for the same fixture and checker identit
   const path = join(root, "fingerprint.json");
   try {
     writeFileSync(path, JSON.stringify({ ...evidence, fingerprint: "e".repeat(64) }));
-    assert.equal(readControlFingerprint(path, evidence), "e".repeat(64));
-    assert.throws(() => readControlFingerprint(path, { ...evidence, fixtureSeed: 2 }), /stale control fingerprint; mismatched fixtureSeed/);
-    assert.throws(() => readControlFingerprint(path, { ...evidence, checkerHash: "f".repeat(64) }), /stale control fingerprint; mismatched checkerHash/);
-    assert.throws(() => readControlFingerprint(join(root, "missing.json"), evidence), /control fingerprint is missing/);
+    assert.equal(readControlFingerprint(path, evidence, root), "e".repeat(64));
+    assert.throws(() => readControlFingerprint(path, { ...evidence, fixtureSeed: 2 }, root), /stale control fingerprint; mismatched fixtureSeed/);
+    assert.throws(() => readControlFingerprint(path, { ...evidence, checkerHash: "f".repeat(64) }, root), /stale control fingerprint; mismatched checkerHash/);
+    assert.throws(() => readControlFingerprint(join(root, "missing.json"), evidence, root), /control fingerprint is missing/);
+    assert.throws(() => readControlFingerprint(join(root, "..", "outside.json"), evidence, root), /escapes the trusted base directory/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

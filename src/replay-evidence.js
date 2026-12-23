@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { resolveWithin } from "./path-safety.js";
 
 const HASH_RE = /^[a-f0-9]{64}$/i;
 const HANDOFF_ROLES = ["sonar_audit", "tirion_handoff", "receipt_handoff"];
@@ -66,15 +67,15 @@ export function validateHandoffs(records, expectedIdentity) {
   return { valid, complete, head: previousHash, roles };
 }
 
-export function readHandoffRecords(logPath, expectedIdentity) {
-  const records = readLogRows(logPath).filter((row) => row.phase === "agent-handoff");
+export function readHandoffRecords(logPath, expectedIdentity, baseDir) {
+  const records = readLogRows(logPath, baseDir).filter((row) => row.phase === "agent-handoff");
   const result = validateHandoffs(records, expectedIdentity);
   if (!result.valid) throw new Error("handoff evidence chain is invalid; refusing to continue");
   return records;
 }
 
-export function readHandoffChainHead(logPath, expectedIdentity) {
-  return validateHandoffs(readHandoffRecords(logPath, expectedIdentity), expectedIdentity).head;
+export function readHandoffChainHead(logPath, expectedIdentity, baseDir) {
+  return validateHandoffs(readHandoffRecords(logPath, expectedIdentity, baseDir), expectedIdentity).head;
 }
 
 export function checkpointEntry(previousHash, summary) {
@@ -84,8 +85,8 @@ export function checkpointEntry(previousHash, summary) {
   };
 }
 
-export function validateCheckpointChain(logPath, saved, expectedIdentity) {
-  const rows = readLogRows(logPath);
+export function validateCheckpointChain(logPath, saved, expectedIdentity, baseDir) {
+  const rows = readLogRows(logPath, baseDir);
   const checkpoints = rows.filter((row) => row.phase === "checkpoint");
   if (checkpoints.length === 0) throw new Error("checkpoint evidence chain is missing; refusing to resume");
   let previousHash = CHECKPOINT_GENESIS;
@@ -112,8 +113,8 @@ export function validateCheckpointChain(logPath, saved, expectedIdentity) {
   return previousHash;
 }
 
-export function readCheckpointChainHead(logPath, expectedIdentity) {
-  const checkpoints = readLogRows(logPath).filter((row) => row.phase === "checkpoint");
+export function readCheckpointChainHead(logPath, expectedIdentity, baseDir) {
+  const checkpoints = readLogRows(logPath, baseDir).filter((row) => row.phase === "checkpoint");
   if (checkpoints.length === 0) return CHECKPOINT_GENESIS;
   let previousHash = CHECKPOINT_GENESIS;
   for (const row of checkpoints) {
@@ -144,7 +145,8 @@ export function checkpointLastVerifiedChunk(checkpoint, manifest, verifiedSet, b
   return verified.length ? Math.max(...verified) : null;
 }
 
-export function readLogRows(path) {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+export function readLogRows(path, baseDir) {
+  const safePath = resolveWithin(baseDir, path, "run evidence log");
+  if (!existsSync(safePath)) return [];
+  return readFileSync(safePath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }

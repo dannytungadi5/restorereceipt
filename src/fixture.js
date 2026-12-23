@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { resolveWithin } from "./path-safety.js";
 
 /**
  * @typedef {{ id: number, amount: number, note: string }} FixtureRow
@@ -35,9 +35,10 @@ function mulberry32(seed) {
  * @param {{ seed?: number, chunks?: number, outDir?: string }} [options]
  * @returns {Promise<FixtureManifest>}
  */
-export async function makeFixture({ seed = 1, chunks = 40, outDir = 'fixture/data' } = {}) {
+export async function makeFixture({ seed = 1, chunks = 40, outDir = 'fixture/data', baseDir = process.cwd() } = {}) {
+  const safeOutDir = resolveWithin(baseDir, outDir, "fixture output directory");
   const random = mulberry32(seed);
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(safeOutDir, { recursive: true });
 
   /** @type {ManifestEntry[]} */
   const entries = [];
@@ -62,7 +63,7 @@ export async function makeFixture({ seed = 1, chunks = 40, outDir = 'fixture/dat
     // prove that what came back out matches what went in, and the manifest is that record.
     const plain = Buffer.from(JSON.stringify(rows), 'utf8');
     const gzipped = gzipSync(plain);
-    writeFileSync(join(outDir, file), gzipped);
+    writeFileSync(resolveWithin(safeOutDir, file, "fixture chunk file"), gzipped);
 
     entries.push({
       id,
@@ -76,14 +77,14 @@ export async function makeFixture({ seed = 1, chunks = 40, outDir = 'fixture/dat
 
   /** @type {FixtureManifest} */
   const manifest = { seed, chunks, entries };
-  writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  writeFileSync(resolveWithin(safeOutDir, 'manifest.json', "fixture manifest"), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const options = { seed: Number(process.env.FIXTURE_SEED ?? 1), chunks: Number(process.env.FIXTURE_CHUNKS ?? 40), outDir: process.env.FIXTURE_DIR ?? "fixture/data" };
+  const options = { seed: Number(process.env.FIXTURE_SEED ?? 1), chunks: Number(process.env.FIXTURE_CHUNKS ?? 40), outDir: process.env.FIXTURE_DIR ?? "fixture/data", baseDir: process.cwd() };
   for (let index = 0; index < args.length; index += 1) {
     const key = args[index];
     if (!["--seed", "--chunks", "--out-dir"].includes(key) || args[index + 1] === undefined) {
@@ -97,7 +98,7 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
   if (!Number.isSafeInteger(options.seed) || options.seed < 0 || options.seed > 0xffffffff ||
       !Number.isSafeInteger(options.chunks) || options.chunks < 1 || options.chunks > 10000 ||
       typeof options.outDir !== "string" || options.outDir.length === 0) {
-    throw new Error("fixture seed must be 0..4294967295, chunks 1..10000, and output directory must be non-empty");
+    throw new Error("fixture seed must be 0..4294967295, chunks 1..10000, and output directory must be non-empty and stay inside the current working directory");
   }
   const manifest = await makeFixture(options);
   console.log(`fixture generated: seed ${manifest.seed}, ${manifest.chunks} chunks at ${options.outDir}`);

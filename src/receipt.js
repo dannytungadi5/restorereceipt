@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolveWithin } from "./path-safety.js";
 import { classifyMutationEvidence } from "./mutation-evidence.js";
 import { SONAR_PROJECT_KEY } from "./sonar.js";
 
@@ -200,13 +200,14 @@ function runEvidenceMismatches(receipt, currentRunEvidence) {
  * @param {Receipt} receipt
  * @returns {string}
  */
-export function writeReceipt(dir, receipt) {
+export function writeReceipt(dir, receipt, baseDir) {
   if (!Number.isSafeInteger(receipt.chunksTotal) || receipt.chunksTotal <= 0 || receipt.results.length !== receipt.chunksTotal ||
       new Set(receipt.results.map((result) => result.chunk)).size !== receipt.chunksTotal) {
     throw new Error(`refusing to write an incomplete receipt: verified ${new Set(receipt.results.map((result) => result.chunk)).size} of ${receipt.chunksTotal} chunks`);
   }
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, "receipt.json");
+  const safeDir = resolveWithin(baseDir, dir, "receipt output directory");
+  mkdirSync(safeDir, { recursive: true });
+  const path = resolveWithin(safeDir, "receipt.json", "receipt file");
   writeFileSync(path, `${JSON.stringify(receipt, null, 2)}\n`);
   return path;
 }

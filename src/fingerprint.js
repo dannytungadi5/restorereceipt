@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { resolveWithin } from "./path-safety.js";
 
 /**
  * @param {string} prevHead
@@ -36,9 +37,10 @@ export function emptyHead() {
  * @param {unknown} record
  * @returns {void}
  */
-export function appendToLog(logPath, record) {
-  mkdirSync(dirname(logPath), { recursive: true });
+export function appendToLog(logPath, record, baseDir) {
+  const safeLogPath = resolveWithin(baseDir, logPath, "run evidence log");
+  mkdirSync(dirname(safeLogPath), { recursive: true });
   const line = `${JSON.stringify(record)}\n`;
-  appendFileSync(logPath, line);
+  appendFileSync(safeLogPath, line);
   process.stdout.write(line);
 }

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { resolveWithin } from "./path-safety.js";
 
 /**
  * @typedef {'ok' | 'corrupt' | 'drifted' | 'short'} ChunkStatus
@@ -30,8 +30,10 @@ export function sha256Hex(buf) {
  * @param {{ entry: ChunkEntry, targetDir: string, check: ChunkChecker }} args
  * @returns {VerifyResult}
  */
-export function verifyChunk({ entry, targetDir, check }) {
-  const bytes = readFileSync(join(targetDir, `chunk-${entry.id}.json`));
+export function verifyChunk({ entry, targetDir, check, baseDir }) {
+  const safeTargetDir = resolveWithin(baseDir, targetDir, "verification target directory");
+  const chunkPath = resolveWithin(safeTargetDir, `chunk-${entry.id}.json`, "verification target file");
+  const bytes = readFileSync(chunkPath);
   const digest = sha256Hex(bytes);
   const parsed = JSON.parse(bytes.toString("utf8"));
   const rows = Array.isArray(parsed) ? parsed.length : 0;

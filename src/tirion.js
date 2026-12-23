@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { resolveWithin } from "./path-safety.js";
 
 const GENERATED = "src/generated/check-chunk.js";
 const TASK = `Create the file ${GENERATED} (create the folder if needed). ES module, node: builtins only.
@@ -140,7 +141,9 @@ function generate(logPath, sonarqube) {
  * @param {string} logPath
  * @returns {Promise<((restored: object, entry: object) => string) | null>}
  */
-export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube) {
+export async function getChecker(logPath, sonarqube, baseDir) {
+  const safeLogPath = resolveWithin(baseDir, logPath, "checker call log");
+  logPath = safeLogPath;
   let checkerSource = "committed";
   if (process.env.REGEN_CHECKER === "1" && existsSync(GENERATED)) {
     const { rmSync } = await import("node:fs");

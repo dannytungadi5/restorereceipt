@@ -22,6 +22,7 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { appendToLog, chainStep } from "./fingerprint.js";
 import { checkpointEntry, handoffEntry, readCheckpointChainHead, readHandoffChainHead, readHandoffRecords } from "./replay-evidence.js";
+import { resolveWithin } from "./path-safety.js";
 import { restoreChunk } from "./restore.js";
 import { verifyChunk } from "./verify.js";
 
@@ -31,7 +32,7 @@ export const BATCH_SIZE = 5;
 /**
  * @param {{
  *   manifest: { entries: Array<{id:number,table:string,file:string,sha256:string,rows:number}> },
- *   runId: string, dataDir: string, targetDir: string,
+ *   runId: string, dataDir: string, targetDir: string, baseDir: string,
  *   check: (restored: object, entry: object) => string,
  *   logPath: string, checkpointPath: string,
  *   sonarqubeWorkflowInput: string, runIdentity: {commitSha:string,fixtureSeed:number,checkerHash:string},
@@ -39,8 +40,13 @@ export const BATCH_SIZE = 5;
  *   state?: object, checkpointPlan?: {kind:string,attempt?:number,verifyIds?:number[],restoreIds?:number[]},
  * }} opts
  */
-export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath, checkpointPath, sonarqubeWorkflowInput, runIdentity, enableAgents = false, modelProvider, state: suppliedState, checkpointPlan = { kind: "full" }, maxSupersteps = 500 }) {
-  process.env.OMEGA_TOOL_JOURNAL_DIR = join(dirname(checkpointPath), "tool-journal");
+export function buildCrew({ manifest, runId, dataDir, targetDir, baseDir, check, logPath, checkpointPath, sonarqubeWorkflowInput, runIdentity, enableAgents = false, modelProvider, state: suppliedState, checkpointPlan = { kind: "full" }, maxSupersteps = 500 }) {
+  const safeLogPath = resolveWithin(baseDir, logPath, "crew evidence log");
+  const safeCheckpointPath = resolveWithin(baseDir, checkpointPath, "crew checkpoint");
+  const safeDataDir = resolveWithin(baseDir, dataDir, "crew fixture directory");
+  const safeTargetDir = resolveWithin(baseDir, targetDir, "crew target directory");
+  const appendRunLog = (record) => appendToLog(safeLogPath, record, baseDir);
+  process.env.OMEGA_TOOL_JOURNAL_DIR = resolveWithin(baseDir, join(dirname(safeCheckpointPath), "tool-journal"), "crew tool journal");
   const state = suppliedState ?? {
     head: chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" }),
     results: /** @type {Array<{chunk:number,table:string,status:string,digest:string,rows:number|null}>} */ ([]),
@@ -51,10 +57,10 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
 
   /** @type {Map<number, any>} */
   const byId = new Map(manifest.entries.map((e) => [e.id, e]));
-  const priorHandoffs = readHandoffRecords(logPath);
+  const priorHandoffs = readHandoffRecords(safeLogPath, runIdentity, baseDir);
   const priorHandoffsByRole = new Map(priorHandoffs.map((record) => [record.role, record]));
-  let handoffHead = readHandoffChainHead(logPath, runIdentity);
-  let checkpointHead = readCheckpointChainHead(logPath, runIdentity);
+  let handoffHead = readHandoffChainHead(safeLogPath, runIdentity, baseDir);
+  let checkpointHead = readCheckpointChainHead(safeLogPath, runIdentity, baseDir);
 
   const restore = tool({
     name: "restore_chunk",
@@ -65,10 +71,10 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       for (let chunkId = from; chunkId <= to; chunkId += 1) {
         const entry = byId.get(chunkId);
         if (!entry || state.doneSet.has(chunkId)) continue;
-        const out = restoreChunk({ entry, runId, dataDir, targetDir, doneSet: state.doneSet });
+        const out = restoreChunk({ entry, runId, dataDir: safeDataDir, targetDir: safeTargetDir, doneSet: state.doneSet, baseDir });
         state.doneSet.add(chunkId);
         state.currentChunk = chunkId;
-        appendToLog(logPath, {
+        appendRunLog({
           ts: new Date().toISOString(),
           phase: "restore",
           chunkId,
@@ -92,11 +98,11 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       for (let chunkId = from; chunkId <= to; chunkId += 1) {
         const entry = byId.get(chunkId);
         if (!entry || state.verifiedSet.has(chunkId)) continue;
-        const result = verifyChunk({ entry, targetDir, check });
+        const result = verifyChunk({ entry, targetDir: safeTargetDir, check, baseDir });
         state.verifiedSet.add(chunkId);
         state.results.push(result);
         state.head = chainStep(state.head, { chunkId, digest: result.digest, status: result.status });
-        appendToLog(logPath, {
+        appendRunLog({
           ts: new Date().toISOString(),
           phase: "verify",
           chunkId,
@@ -238,7 +244,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
         return;
       }
       const handoffChain = handoffEntry(handoffHead, record);
-      appendToLog(logPath, {
+      appendRunLog({
         ts: new Date().toISOString(),
         phase: "agent-handoff",
         ...record,
@@ -259,7 +265,8 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       plan: checkpointPlan,
     };
     const checkpointChain = checkpointEntry(checkpointHead, checkpointSummary);
-    writeFileSync(`${checkpointPath}.tmp`, JSON.stringify({
+    const temporaryCheckpointPath = resolveWithin(baseDir, `${safeCheckpointPath}.tmp`, "temporary crew checkpoint");
+    writeFileSync(temporaryCheckpointPath, JSON.stringify({
       workflowRunId: event.workflowRunId,
       checkpoint: event.checkpoint,
       plan: checkpointPlan,
@@ -269,8 +276,8 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
         summary: checkpointSummary,
       },
     }));
-    renameSync(`${checkpointPath}.tmp`, checkpointPath);
-    appendToLog(logPath, {
+    renameSync(temporaryCheckpointPath, safeCheckpointPath);
+    appendRunLog({
       ts: new Date().toISOString(),
       phase: "checkpoint",
       checkpointSummary,
