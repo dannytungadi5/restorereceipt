@@ -2,6 +2,9 @@
 # Checkpoint-guarded SIGKILL/resume test. The kill only happens after a durable checkpoint
 # records the first restore AND verify batches and their journal entries as succeeded.
 set -euo pipefail
+# This is a recovery/verification test, not a release decision. Keep the local crew and
+# generator disabled so the run finishes without a model call or a receipt.
+unset ENABLE_CREW_AGENTS REGEN_CHECKER
 cd "$(dirname "$0")/.." || exit 1
 
 RUN_ID="crash-$(date +%Y%m%dT%H%M%S)"
@@ -25,13 +28,18 @@ checkpoint_ready() {
 echo "== control run, no crash"
 CONTROL_EXIT=0
 node src/main.js control > "runs/$RUN_ID/control.log" 2>&1 || CONTROL_EXIT=$?
-if [[ ! -f runs/control/fingerprint.txt ]]; then
+if [[ "$CONTROL_EXIT" -ne 0 ]]; then
   cat "runs/$RUN_ID/control.log" >&2
-  echo "FAIL: control fingerprint was not written" >&2
+  echo "FAIL: control run exited with $CONTROL_EXIT" >&2
   exit 1
 fi
-CONTROL=$(cat runs/control/fingerprint.txt)
-echo "   control fingerprint: $CONTROL (process exit $CONTROL_EXIT, live gate may be red)"
+CONTROL=$(awk '$1 == "control" && $2 == "fingerprint" && length($3) == 64 && $3 ~ /^[0-9a-f]+$/ { value = $3 } END { if (value) print value }' "runs/$RUN_ID/control.log")
+if [[ ! "$CONTROL" =~ ^[0-9a-f]{64}$ ]]; then
+  cat "runs/$RUN_ID/control.log" >&2
+  echo "FAIL: control fingerprint was not printed in the control log" >&2
+  exit 1
+fi
+echo "   control fingerprint: $CONTROL"
 
 echo "== crash run $RUN_ID"
 node src/main.js run > "runs/$RUN_ID/stdout.log" 2>&1 &
@@ -88,8 +96,21 @@ echo "== resume from the durable checkpoint"
 RESUME_EXIT=0
 node src/main.js resume > "runs/$RUN_ID/resume.log" 2>&1 || RESUME_EXIT=$?
 tail -6 "runs/$RUN_ID/resume.log"
-
-CRASHED=$(node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.fingerprint)' "runs/$RUN_ID/receipt.json")
+if [[ "$RESUME_EXIT" -ne 2 ]] || ! grep -Fqx "VERIFICATION ONLY (no release decision)" "runs/$RUN_ID/resume.log"; then
+  echo "FAIL: resume did not finish in verification-only mode (exit $RESUME_EXIT)" >&2
+  cat "runs/$RUN_ID/resume.log" >&2
+  exit 1
+fi
+CRASHED=$(node - "$LOG" <<'NODE'
+const fs = require('node:fs');
+const rows = fs.readFileSync(process.argv[2], 'utf8').split('\n').filter(Boolean).map(JSON.parse);
+const summary = rows.filter((row) => row.phase === 'verification-only').at(-1);
+if (!summary || summary.chunksVerified !== 40 || summary.chunksTotal !== 40 || !/^[a-f0-9]{64}$/.test(summary.fingerprint ?? '')) {
+  throw new Error('run log has no complete verification-only fingerprint for all 40 chunks');
+}
+process.stdout.write(summary.fingerprint);
+NODE
+)
 
 # Every completed chunk in the checkpoint must be restored and verified exactly once,
 # including after resume. Fingerprint equality alone would hide duplicate work.
@@ -97,9 +118,8 @@ node - "$RUN_ID" <<'NODE'
 const fs = require('node:fs');
 const runId = process.argv[2];
 const rows = fs.readFileSync(`runs/${runId}/log.jsonl`, 'utf8').split('\n').filter(Boolean).map(JSON.parse);
-const receipt = JSON.parse(fs.readFileSync(`runs/${runId}/receipt.json`, 'utf8'));
-if (receipt.results.length !== receipt.chunksTotal || new Set(receipt.results.map(row => row.chunk)).size !== receipt.chunksTotal) {
-  throw new Error(`partial receipt: ${receipt.results.length} of ${receipt.chunksTotal} verified`);
+if (!rows.some(row => row.phase === "verification-only" && row.chunksVerified === 40 && row.chunksTotal === 40 && /^[a-f0-9]{64}$/.test(row.fingerprint ?? ""))) {
+  throw new Error("verification-only completion and fingerprint were not recorded in the run log");
 }
 if (process.env.EMPTY_RESUME_FRONTIER === '1' && !rows.some(row => row.phase === 'resume-recovery')) {
   throw new Error('empty-frontier recovery did not run');
@@ -143,4 +163,4 @@ if [[ "$CONTROL" != "$CRASHED" ]]; then
   exit 1
 fi
 echo "PASS: control and resumed fingerprints match"
-echo "resume exit code: $RESUME_EXIT (the planted damage should keep this receipt fail-closed)"
+echo "resume exit code: $RESUME_EXIT (verification-only; no receipt or release decision)"
