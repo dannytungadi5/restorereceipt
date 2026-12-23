@@ -22,10 +22,14 @@ function makeShiftRepo() {
 }
 
 function runContinuation(root) {
+  const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, CONTINUE_SHIFT: "1" };
+  for (const name of ["GITHUB_SHA", "GITHUB_REF_NAME", "GITHUB_ACTIONS", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_HEAD_REF"]) {
+    delete env[name];
+  }
   return spawnSync("bash", [join(root, "scripts", "night-shift.sh"), "1"], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, CONTINUE_SHIFT: "1" },
+    env,
   });
 }
 
