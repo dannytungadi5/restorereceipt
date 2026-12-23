@@ -22,7 +22,7 @@ test("report orders the decision and fixture-only RTO before per-chunk actions",
     { id: 2, file: "chunk-2.json.gz", sha256: createHash("sha256").update(intact).digest("hex") },
   ] };
   const receipt = {
-    runId: "sample-test", decision: "DO NOT RELEASE", rtoSeconds: 7,
+    runId: "sample-test", decision: "DO NOT RELEASE", rtoSeconds: 0,
     failed: [
       { chunk: 1, table: "orders", status: "drifted" },
       { chunk: 2, table: "payments", status: "short" },
@@ -32,6 +32,7 @@ test("report orders the decision and fixture-only RTO before per-chunk actions",
   const report = renderMorningReport(receipt, manifest, dataDir);
   assert.ok(report.indexOf("Decision:") < report.indexOf("Restore time:"));
   assert.ok(report.indexOf("Restore time:") < report.indexOf("Chunk 1"));
+  assert.match(report, /Restore time: <1 s\. Fixture-only measurement/);
   assert.match(report, /Fixture-only measurement/);
   assert.match(report, /Chunk 1 .*Source copy matches manifest digest\. Action: restore again from the source copy/);
   assert.match(report, /Chunk 2 .*Source copy does not match manifest digest\. Action: replace the source copy/);
