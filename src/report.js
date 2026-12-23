@@ -15,11 +15,12 @@ function sourceMatchesManifest(entry, dataDir) {
 /** Render a human-readable report from the run receipt and its source manifest. */
 export function renderMorningReport(receipt, manifest, dataDir) {
   const usable = receipt.decision === "SAFE TO RELEASE";
+  const restoreTime = receipt.rtoSeconds < 1 ? "<1 s" : `${receipt.rtoSeconds} seconds`;
   const lines = [
     `# Morning report: ${receipt.runId}`,
     "",
     `Decision: **${receipt.decision}**. Restore is ${usable ? "usable" : "not usable"}.`,
-    `Restore time: ${receipt.rtoSeconds} seconds. Fixture-only measurement, not an estimate for a real dataset.`,
+    `Restore time: ${restoreTime}. Fixture-only measurement, not an estimate for a real dataset.`,
     "",
     "Failed chunks:",
   ];
