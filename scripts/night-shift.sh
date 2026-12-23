@@ -39,7 +39,9 @@ if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
   mapfile -t values < <(node - "$STATE" <<'NODE'
 const fs = require('node:fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-if (s.schema !== 2 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1 ||
+const safeRunId = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(value);
+if (s.schema !== 2 || !safeRunId(s.shiftId) || !Number.isInteger(s.nextPass) || s.nextPass < 1 ||
+    !(s.activeRunId === null || s.activeRunId === undefined || safeRunId(s.activeRunId)) ||
     !Number.isSafeInteger(s.activeSeed) || s.activeSeed < 0 ||
     !/^[a-f0-9]{64}$/i.test(s.activeManifestDigest ?? '') ||
     !/^[a-f0-9]{64}$/i.test(s.activeCheckerHash ?? '') ||

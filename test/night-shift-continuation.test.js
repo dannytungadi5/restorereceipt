@@ -48,6 +48,20 @@ test("leg 2 refuses a missing manifest instead of skipping identity checks", () 
   }
 });
 
+test("rejects a path-traversal active run ID in continuation state", () => {
+  const root = makeShiftRepo();
+  try {
+    writeFileSync(join(root, "runs", "shift-state", "state.json"), JSON.stringify({
+      schema: 2, shiftId: "test", startedAt: "now", nextPass: 2, activeRunId: "../../outside", activeSeed: 7,
+      completedSeconds: 60, segment: 1, commitSha, activeManifestDigest: "b".repeat(64), activeCheckerHash: "c".repeat(64),
+    }));
+    const result = runContinuation(root);
+    assert.notEqual(result.status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("leg 2 compares manifest seed to the seed recorded in shift state", () => {
   const root = makeShiftRepo();
   try {

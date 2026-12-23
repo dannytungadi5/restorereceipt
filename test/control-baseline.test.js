@@ -2,24 +2,26 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
-const root = mkdtempSync(join(tmpdir(), "restorereceipt-control-"));
-after(() => rmSync(root, { recursive: true, force: true }));
-
-cpSync(join(projectRoot, "src"), join(root, "src"), { recursive: true });
-symlinkSync(join(projectRoot, "node_modules"), join(root, "node_modules"), "dir");
-const init = spawnSync("git", ["init", "-b", "test-branch"], { cwd: root, encoding: "utf8" });
-assert.equal(init.status, 0, init.stderr);
-assert.equal(spawnSync("git", ["add", "src"], { cwd: root }).status, 0);
-const commit = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"], { cwd: root, encoding: "utf8" });
-assert.equal(commit.status, 0, commit.stderr);
-const commitSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
-const sonarMock = join(root, "sonar-mock.mjs");
-writeFileSync(sonarMock, `globalThis.fetch = async (input) => {
+let root;
+let commitSha;
+let sonarMock;
+before(() => {
+  root = mkdtempSync(join(tmpdir(), "restorereceipt-control-"));
+  cpSync(join(projectRoot, "src"), join(root, "src"), { recursive: true });
+  symlinkSync(join(projectRoot, "node_modules"), join(root, "node_modules"), "dir");
+  const init = spawnSync("git", ["init", "-b", "test-branch"], { cwd: root, encoding: "utf8" });
+  assert.equal(init.status, 0, init.stderr);
+  assert.equal(spawnSync("git", ["add", "src"], { cwd: root }).status, 0);
+  const commit = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"], { cwd: root, encoding: "utf8" });
+  assert.equal(commit.status, 0, commit.stderr);
+  commitSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  sonarMock = join(root, "sonar-mock.mjs");
+  writeFileSync(sonarMock, `globalThis.fetch = async (input) => {
   const url = new URL(input);
   const path = url.pathname;
   const payload = path.endsWith("/project_analyses/search")
@@ -36,6 +38,8 @@ writeFileSync(sonarMock, `globalThis.fetch = async (input) => {
   });
 };
 `);
+});
+after(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
 function runCommand(command, runId, overrides = {}) {
   const env = {
@@ -89,4 +93,14 @@ test("control records a fingerprint baseline without weakening the release gate"
   const staleHead = runCommand("control", "sha-mismatch", { GITHUB_SHA: "f".repeat(40) });
   assert.notEqual(staleHead.status, 0);
   assert.match(`${staleHead.stdout}\n${staleHead.stderr}`, /checked-out HEAD does not match GITHUB_SHA/);
+});
+
+test("rejects a path-traversal RUN_ID before creating its output directory", () => {
+  const escapeName = `${basename(root)}-escape`;
+  const escapePath = join(root, "..", escapeName);
+  assert.equal(existsSync(escapePath), false);
+  const result = runCommand("run", `../../${escapeName}`);
+  assert.equal(result.status, 2, `${result.stdout}\n${result.stderr}`);
+  assert.match(`${result.stdout}\n${result.stderr}`, /RUN_ID must start with a letter or digit/);
+  assert.equal(existsSync(escapePath), false);
 });

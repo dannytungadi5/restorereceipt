@@ -93,7 +93,7 @@ export function validateCheckpointChain(logPath, saved, expectedIdentity) {
   for (const row of checkpoints) {
     const summary = row.checkpointSummary;
     const expected = checkpointEntry(previousHash, summary);
-    if (!summary || !matchesRunIdentity(summary.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
+    if (!summary || !HASH_RE.test(summary.workflowInputHash ?? "") || !matchesRunIdentity(summary.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
       throw new Error("checkpoint evidence chain is invalid; refusing to resume");
     }
     previousHash = expected.checkpointHash;
@@ -105,7 +105,8 @@ export function validateCheckpointChain(logPath, saved, expectedIdentity) {
       saved?.workflowRunId !== lastSummary?.workflowRunId ||
       saved?.checkpoint?.superstep !== lastSummary?.superstep ||
       JSON.stringify(saved?.checkpoint?.completedNodeIds) !== JSON.stringify(lastSummary?.completedNodeIds) ||
-      JSON.stringify(saved?.checkpoint?.nextNodeIds) !== JSON.stringify(lastSummary?.nextNodeIds)) {
+      JSON.stringify(saved?.checkpoint?.nextNodeIds) !== JSON.stringify(lastSummary?.nextNodeIds) ||
+      lastSummary?.workflowInputHash !== hashJson(saved?.checkpoint?.state?.input ?? null)) {
     throw new Error("saved checkpoint does not match the checked checkpoint chain; refusing to resume");
   }
   return previousHash;
@@ -117,7 +118,7 @@ export function readCheckpointChainHead(logPath, expectedIdentity) {
   let previousHash = CHECKPOINT_GENESIS;
   for (const row of checkpoints) {
     const expected = checkpointEntry(previousHash, row.checkpointSummary);
-    if (!matchesRunIdentity(row.checkpointSummary?.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
+    if (!HASH_RE.test(row.checkpointSummary?.workflowInputHash ?? "") || !matchesRunIdentity(row.checkpointSummary?.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
       throw new Error("checkpoint evidence chain is invalid; refusing to continue");
     }
     previousHash = expected.checkpointHash;

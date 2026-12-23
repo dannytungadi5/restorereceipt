@@ -1,3 +1,4 @@
+# Local smoke run, about 2 minutes (0.035 hours); not the six-hour unattended run.
 2026-12-22T22:31:38+08:00 shift start, 0.035h, pid 1380
 2026-12-22T22:31:38+08:00 pass 1 seed 2 start
 planted 3 corruptions: 12/drifted, 27/short, 33/corrupt

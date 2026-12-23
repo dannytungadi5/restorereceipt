@@ -2,4 +2,3 @@ node_modules/
 fixture/data/
 runs/*/
 .env
-src/generated/

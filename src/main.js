@@ -28,6 +28,10 @@ const cmd = process.argv[2] ?? "run";
 const dataDir = "fixture/data";
 const startedAt = new Date().toISOString();
 const runId = process.env.RUN_ID ?? startedAt.replace(/[:.]/g, "-");
+if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/.test(runId)) {
+  console.error("RUN_ID must start with a letter or digit and use only letters, digits, dots, underscores or hyphens (max 200 characters)");
+  process.exit(2);
+}
 const runDir = join("runs", cmd === "control" ? "control" : runId);
 mkdirSync(runDir, { recursive: true });
 
@@ -168,7 +172,12 @@ async function main() {
     readHandoffChainHead(logPath, runIdentity);
   }
   const before = saved?.checkpoint ?? null;
-  let killedAtChunk = null;
+  const workflowInput = resumed
+    ? before?.state?.input
+    : { startedAt, sonarqubeWorkflowInput: JSON.stringify(sonarqube ?? { gate: "UNKNOWN" }) };
+  if (!workflowInput || typeof workflowInput.sonarqubeWorkflowInput !== "string") {
+    throw new Error("run-start Sonar workflow input is missing; refusing to resume");
+  }
   const checkpointPlan = resumed ? validateCheckpointPlan(saved?.plan, manifest) : { kind: "full" };
   let crew = buildCrew({
     manifest,
@@ -178,13 +187,13 @@ async function main() {
     check,
     logPath,
     checkpointPath,
-    sonarqube,
+    sonarqubeWorkflowInput: workflowInput.sonarqubeWorkflowInput,
     runIdentity,
     enableAgents: process.env.ENABLE_CREW_AGENTS === "1",
     checkpointPlan,
   });
   const state = crew.state;
-  const workflowInput = before?.state?.input ?? { startedAt };
+  let killedAtChunk = null;
 
   if (resumed) {
     // The append-only log is the record of completed side effects. Replay it before resuming so
@@ -256,7 +265,7 @@ async function main() {
       check,
       logPath,
       checkpointPath,
-      sonarqube,
+      sonarqubeWorkflowInput: workflowInput.sonarqubeWorkflowInput,
       runIdentity,
       enableAgents: false,
       checkpointPlan: recoveryPlan,

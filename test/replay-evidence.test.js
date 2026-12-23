@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,12 +39,14 @@ test("checkpoint replay requires the final saved checkpoint to match the chained
   const root = mkdtempSync(join(tmpdir(), "checkpoint-chain-"));
   const path = join(root, "log.jsonl");
   try {
+    const workflowInput = { startedAt: "now", sonarqubeWorkflowInput: JSON.stringify({ gate: "PASSED" }) };
     const summary = {
       workflowRunId: "workflow-1",
       superstep: 4,
       completedNodeIds: ["restore_batch_0", "verify_batch_0"],
       nextNodeIds: ["restore_batch_1"],
       stateHead: "a".repeat(64),
+      workflowInputHash: createHash("sha256").update(JSON.stringify(workflowInput)).digest("hex"),
       runIdentity,
       plan: { kind: "full" },
     };
@@ -51,11 +54,12 @@ test("checkpoint replay requires the final saved checkpoint to match the chained
     writeFileSync(path, `${JSON.stringify({ phase: "checkpoint", checkpointSummary: summary, ...chain })}\n`);
     const saved = {
       workflowRunId: summary.workflowRunId,
-      checkpoint: { superstep: summary.superstep, completedNodeIds: summary.completedNodeIds, nextNodeIds: summary.nextNodeIds },
+      checkpoint: { superstep: summary.superstep, completedNodeIds: summary.completedNodeIds, nextNodeIds: summary.nextNodeIds, state: { input: workflowInput } },
       checkpointChain: { previousHash: chain.checkpointPrevHash, hash: chain.checkpointHash, summary },
     };
     assert.equal(validateCheckpointChain(path, saved, runIdentity), chain.checkpointHash);
-    assert.throws(() => validateCheckpointChain(path, saved, { ...runIdentity, fixtureSeed: 2 }), /checkpoint evidence chain is invalid/);
+    const changedInput = { ...saved, checkpoint: { ...saved.checkpoint, state: { input: { ...workflowInput, sonarqubeWorkflowInput: "changed" } } } };
+    assert.throws(() => validateCheckpointChain(path, changedInput, runIdentity), /does not match the checked checkpoint chain/);
   const changed = { ...saved, checkpointChain: { ...saved.checkpointChain, hash: "0".repeat(64) } };
     assert.throws(() => validateCheckpointChain(path, changed, runIdentity), /does not match the checked checkpoint chain/);
   } finally {

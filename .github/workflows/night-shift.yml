@@ -388,6 +388,7 @@ jobs:
           MODEL_SERVICE: ${{ vars.MODEL_SERVICE }}
           REQUIRE_SONAR_GATE: "1"
           ENABLE_CREW_AGENTS: "1"
+          REGEN_CHECKER: "1"
           FIXTURE_SEED: ${{ inputs.fixture_seed }}
           RUN_ID: clean-${{ github.run_id }}
         run: |

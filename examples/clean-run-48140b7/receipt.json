@@ -1,0 +1,540 @@
+{
+  "schema": 1,
+  "runId": "clean-demo",
+  "startedAt": "2026-12-23T12:56:28.101Z",
+  "endedAt": "2026-12-23T12:57:10.208Z",
+  "chunksTotal": 40,
+  "results": [
+    {
+      "chunk": 1,
+      "table": "orders",
+      "status": "ok",
+      "digest": "9d07eb5f20983b7c2604a45f85b682c6dc24f2656dfcb01bfe27236d0f362574",
+      "rows": 15
+    },
+    {
+      "chunk": 2,
+      "table": "users",
+      "status": "ok",
+      "digest": "7f0e1618ef3152efd51a1645991edfb8ada8856d32dc74abd4b5c9ca9ed4cd3f",
+      "rows": 8
+    },
+    {
+      "chunk": 3,
+      "table": "payments",
+      "status": "ok",
+      "digest": "7cc67d2ecd62e846ea6199c93d8d63ee081d19464d92fb6e98cf04b8cd3949ab",
+      "rows": 14
+    },
+    {
+      "chunk": 4,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "ba2e89875238ef8761abf499ca1f396e96877d66a0669a7522019949dfd6461a",
+      "rows": 6
+    },
+    {
+      "chunk": 5,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "da8cf99c2bb0f657eb7178487bb010fe7fafd180559a6022ca8b2d570526f87c",
+      "rows": 9
+    },
+    {
+      "chunk": 6,
+      "table": "items",
+      "status": "ok",
+      "digest": "e06f21f5bcb8f0951cddf7a9756c2dc10898dfb4e61bc29b770f1a8b4c03fbc2",
+      "rows": 18
+    },
+    {
+      "chunk": 7,
+      "table": "orders",
+      "status": "ok",
+      "digest": "8e8dda4d88a062a0353221b580a4cf43d147b9196079c649417819392ecc0434",
+      "rows": 11
+    },
+    {
+      "chunk": 8,
+      "table": "users",
+      "status": "ok",
+      "digest": "1f37416a1c899c1b070ddf161524e141b5a81752b214709b92c67441d20e048b",
+      "rows": 10
+    },
+    {
+      "chunk": 9,
+      "table": "payments",
+      "status": "ok",
+      "digest": "9ee416bdb181d563680279f21de7e19ef64818857179c9ebe77ee757106dec0c",
+      "rows": 15
+    },
+    {
+      "chunk": 10,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "03f21288ce082274b00eadcdea0df33304541ad978d7a125cf41cb2116b3d55d",
+      "rows": 5
+    },
+    {
+      "chunk": 11,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "3656e7793312868563927a91c5b3c4766581ac928cec7e56142dc4fb5efe428b",
+      "rows": 5
+    },
+    {
+      "chunk": 12,
+      "table": "items",
+      "status": "ok",
+      "digest": "ba9cff5e093fcbd5db98c39669d3331114f0067ba901930c89234c792bd1aba2",
+      "rows": 13
+    },
+    {
+      "chunk": 13,
+      "table": "orders",
+      "status": "ok",
+      "digest": "d28d19c8f0acddfcfdfa0e5cbf2c8f013a520594c7d2effa2a5df71045c41fb4",
+      "rows": 15
+    },
+    {
+      "chunk": 14,
+      "table": "users",
+      "status": "ok",
+      "digest": "f69ad98337950b7d9f7582d60446d5f3e9c8947449ffa63ca9a342173ca23482",
+      "rows": 16
+    },
+    {
+      "chunk": 15,
+      "table": "payments",
+      "status": "ok",
+      "digest": "cdd134521a17ec99a27ad8267fc396ed6f8995fbe0ca13d215e001a8d65d2d29",
+      "rows": 6
+    },
+    {
+      "chunk": 16,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "5b6864d4425deb59e6671d080f11998da62d77486958d52d7d13e4a48f2c568c",
+      "rows": 19
+    },
+    {
+      "chunk": 17,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "8ad393f2143fce3e61be13e9c3224a35cea3f95cde49fa4774c6976617ef7a94",
+      "rows": 13
+    },
+    {
+      "chunk": 18,
+      "table": "items",
+      "status": "ok",
+      "digest": "6668403fd3219cf1ec9ce5e3b440037d3f439e962a8085b407b74ab7a3a408b2",
+      "rows": 9
+    },
+    {
+      "chunk": 19,
+      "table": "orders",
+      "status": "ok",
+      "digest": "afd6af28a42663bc8f83a38580cd7e16ab52e65855c6965ffe0058d13b643d2e",
+      "rows": 17
+    },
+    {
+      "chunk": 20,
+      "table": "users",
+      "status": "ok",
+      "digest": "d7ac4ee639203138687d1d76e4df3b6c03c51b6de28d4a1215e79926ece001af",
+      "rows": 13
+    },
+    {
+      "chunk": 21,
+      "table": "payments",
+      "status": "ok",
+      "digest": "a1884528c9cbd61b70fab273a27d9027506c07786cdcd67da83300efe525754b",
+      "rows": 15
+    },
+    {
+      "chunk": 22,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "2466469d4e25028687ca08d37ea0eae25806f3a2929afc68dd4bee837b7c4792",
+      "rows": 11
+    },
+    {
+      "chunk": 23,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "de75c250ba57de7f91e4d2dcf3e7dd53ceeefffe609a0b45f07fbb37eaed7420",
+      "rows": 13
+    },
+    {
+      "chunk": 24,
+      "table": "items",
+      "status": "ok",
+      "digest": "2f7d8f0494b3d7760ea73142cf5bc2b680df761ac35c54069105a04f17ffd6f2",
+      "rows": 18
+    },
+    {
+      "chunk": 25,
+      "table": "orders",
+      "status": "ok",
+      "digest": "8ae4a26f34dfc5a3cc80f5919fcb0ab1b6c6f028c13a4e71513a2f8aa1b23c66",
+      "rows": 9
+    },
+    {
+      "chunk": 26,
+      "table": "users",
+      "status": "ok",
+      "digest": "e8de5f49982021329fb3f5f9390cc4826e4a785384861e2145807ecd17613593",
+      "rows": 13
+    },
+    {
+      "chunk": 27,
+      "table": "payments",
+      "status": "ok",
+      "digest": "d64db2c6705e91ef6512933252a3c3ad5a0553d2bbb3900f72ab9ecb597d6ced",
+      "rows": 20
+    },
+    {
+      "chunk": 28,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "02b6d26f04cf22fd69dec9e86759056fea2f4a30b10dd2e20883e764c765bdbe",
+      "rows": 12
+    },
+    {
+      "chunk": 29,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "4aab4a7f69a3be44f5a1902e0bee4e56549a005cd7ab46d2626a1fea3d266a11",
+      "rows": 9
+    },
+    {
+      "chunk": 30,
+      "table": "items",
+      "status": "ok",
+      "digest": "b2330876c39d2cfaea0d86eec61e794486da5ff70e6c82d29d13da2630685910",
+      "rows": 11
+    },
+    {
+      "chunk": 31,
+      "table": "orders",
+      "status": "ok",
+      "digest": "690c534945f000c0053a2eca834b933f444f15790159abdedcca4735b19c5f53",
+      "rows": 17
+    },
+    {
+      "chunk": 32,
+      "table": "users",
+      "status": "ok",
+      "digest": "10036fd6118a7c640d50797044c0eb94349990cc2aa3402c6e30fb1b3c6c37c1",
+      "rows": 15
+    },
+    {
+      "chunk": 33,
+      "table": "payments",
+      "status": "ok",
+      "digest": "00816232e06159f432b70d0006e465f3689a68cbad8f15d28af1c15905c3249e",
+      "rows": 14
+    },
+    {
+      "chunk": 34,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "66cf64d5f6f142c6b66aa37775fe0461e40462431239f71cf0b182b4cd0949fc",
+      "rows": 13
+    },
+    {
+      "chunk": 35,
+      "table": "ledger",
+      "status": "ok",
+      "digest": "78ceac8a8634ce8ea806a22904e726309541313dbe11e41ed4462a1992b38a02",
+      "rows": 20
+    },
+    {
+      "chunk": 36,
+      "table": "items",
+      "status": "ok",
+      "digest": "6285a5afe73503251af8a138189017b2701562e19bf52807da223503070e4cd7",
+      "rows": 18
+    },
+    {
+      "chunk": 37,
+      "table": "orders",
+      "status": "ok",
+      "digest": "bfb1193e3ae172efae126e31d6a4c9cd1c649aab859cd2957e5ab9a5f25a6fb5",
+      "rows": 10
+    },
+    {
+      "chunk": 38,
+      "table": "users",
+      "status": "ok",
+      "digest": "8124d8fec5c6474cf20e20794110b1a6f02cf7781cebc00d8e62981f8b63cc0e",
+      "rows": 18
+    },
+    {
+      "chunk": 39,
+      "table": "payments",
+      "status": "ok",
+      "digest": "bedff963476bdd88cdd8bb09ece1295b89855389d20ac3935083d6af4ca2eeac",
+      "rows": 20
+    },
+    {
+      "chunk": 40,
+      "table": "sessions",
+      "status": "ok",
+      "digest": "295f190e512ffe883ce4a0fe56f0e49e1b0b4b8bbf64c1d763ee8d12aa26300a",
+      "rows": 8
+    }
+  ],
+  "rtoSeconds": 42,
+  "fingerprint": "966bed9281605a407a5cfe0cfc89f38037a6bbd11d083d48143cb776abb345fe",
+  "controlFingerprint": "966bed9281605a407a5cfe0cfc89f38037a6bbd11d083d48143cb776abb345fe",
+  "commitSha": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+  "checkerHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7",
+  "checkerArtifact": {
+    "path": "src/generated/check-chunk.js",
+    "source": "committed",
+    "loadedHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7",
+    "committedHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7",
+    "byteIdentical": true
+  },
+  "manifestDigest": "625a1789aa2a0636f26250a3c81d6e80c2638f76924a1457b2bc87cb8d6c9155",
+  "fixtureSeed": 1,
+  "fixtureIdentity": "a2ee13f2663ba6af407760b66ba6837c5fc47797fc20ce10ffb68d9c66a3b3da",
+  "crash": null,
+  "mutation": {
+    "total": 12,
+    "caught": 12,
+    "checker": "committed",
+    "checkerHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7",
+    "commitSha": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+    "runId": "clean-demo",
+    "runFixtureIdentity": "a2ee13f2663ba6af407760b66ba6837c5fc47797fc20ce10ffb68d9c66a3b3da",
+    "mutationFixture": {
+      "seed": 7,
+      "chunks": 24,
+      "manifestDigest": "9c26c8a41ccb03eef7c39389095d6b67c2ddd17c2e376f856fde002a2b58f776",
+      "identity": "81bd0e483297393daa896a86a270917ed735cee79e9367e5ba44fab899f8655c"
+    },
+    "set": "c39a78f5cb900ceb",
+    "detail": [
+      {
+        "chunk": 9,
+        "kind": "object-payload",
+        "status": "corrupt",
+        "expectedStatus": "corrupt",
+        "caught": true
+      },
+      {
+        "chunk": 8,
+        "kind": "empty-array",
+        "status": "short",
+        "expectedStatus": "short",
+        "caught": true
+      },
+      {
+        "chunk": 10,
+        "kind": "duplicate-rows",
+        "status": "drifted",
+        "expectedStatus": "drifted",
+        "caught": true
+      },
+      {
+        "chunk": 11,
+        "kind": "value-drift",
+        "status": "drifted",
+        "expectedStatus": "drifted",
+        "caught": true
+      },
+      {
+        "chunk": 17,
+        "kind": "truncated-rows",
+        "status": "short",
+        "expectedStatus": "short",
+        "caught": true
+      },
+      {
+        "chunk": 13,
+        "kind": "object-payload",
+        "status": "corrupt",
+        "expectedStatus": "corrupt",
+        "caught": true
+      },
+      {
+        "chunk": 14,
+        "kind": "empty-array",
+        "status": "short",
+        "expectedStatus": "short",
+        "caught": true
+      },
+      {
+        "chunk": 15,
+        "kind": "duplicate-rows",
+        "status": "drifted",
+        "expectedStatus": "drifted",
+        "caught": true
+      },
+      {
+        "chunk": 22,
+        "kind": "value-drift",
+        "status": "drifted",
+        "expectedStatus": "drifted",
+        "caught": true
+      },
+      {
+        "chunk": 20,
+        "kind": "truncated-rows",
+        "status": "short",
+        "expectedStatus": "short",
+        "caught": true
+      },
+      {
+        "chunk": 12,
+        "kind": "object-payload",
+        "status": "corrupt",
+        "expectedStatus": "corrupt",
+        "caught": true
+      },
+      {
+        "chunk": 5,
+        "kind": "empty-array",
+        "status": "short",
+        "expectedStatus": "short",
+        "caught": true
+      }
+    ]
+  },
+  "checkerSource": "committed",
+  "sonarqube": {
+    "source": "SonarCloud public API",
+    "project": "dannytungadi5_restorereceipt",
+    "branch": "main",
+    "analysisId": "b1da4dfe-c702-4062-b88e-8f0589a05f6a",
+    "revision": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+    "checkedAt": "2026-12-23T12:56:28.971Z",
+    "analysisAt": "2026-12-23T12:54:06+0000",
+    "gate": "PASSED",
+    "issuesTotal": 3,
+    "findings": [
+      {
+        "rule": "javascript:S8784",
+        "severity": "MAJOR",
+        "file": "test/control-baseline.test.js",
+        "line": 16,
+        "status": "OPEN"
+      },
+      {
+        "rule": "javascript:S8784",
+        "severity": "MAJOR",
+        "file": "test/control-baseline.test.js",
+        "line": 17,
+        "status": "OPEN"
+      },
+      {
+        "rule": "javascript:S8784",
+        "severity": "MAJOR",
+        "file": "test/control-baseline.test.js",
+        "line": 19,
+        "status": "OPEN"
+      }
+    ],
+    "conditions": [
+      {
+        "metric": "new_reliability_rating",
+        "status": "OK",
+        "actual": "1",
+        "threshold": "1"
+      },
+      {
+        "metric": "new_security_rating",
+        "status": "OK",
+        "actual": "1",
+        "threshold": "1"
+      },
+      {
+        "metric": "new_maintainability_rating",
+        "status": "OK",
+        "actual": "1",
+        "threshold": "1"
+      },
+      {
+        "metric": "new_duplicated_lines_density",
+        "status": "OK",
+        "actual": "0.9",
+        "threshold": "3"
+      },
+      {
+        "metric": "new_security_hotspots_reviewed",
+        "status": "OK",
+        "actual": "100.0",
+        "threshold": "100"
+      }
+    ],
+    "evidenceHash": "86ed8f6a1833f8120d592a0e8e19c2f78ff57dad653ba6676c4b01e8b29f1b57"
+  },
+  "agentWorkflow": {
+    "enabled": true,
+    "complete": true,
+    "roles": [
+      "sonar_audit",
+      "tirion_handoff",
+      "receipt_handoff"
+    ],
+    "handoffs": [
+      {
+        "ts": "2026-12-23T12:56:33.641Z",
+        "phase": "agent-handoff",
+        "role": "sonar_audit",
+        "status": "succeeded",
+        "inputHash": "1572c4d7a05af3596242700bebcea0a24ef1d36bcb04209331ea7d9555672af3",
+        "outputHash": "92a47513f23193905d5c8093d01b34a031b7ea40599b8d7ded783374ae3834f6",
+        "runIdentity": {
+          "commitSha": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+          "fixtureSeed": 1,
+          "checkerHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7"
+        },
+        "to": "tirion_handoff",
+        "handoffPrevHash": "0de634425439d299fdf3c990d8c1f5a6134c30e4a6137a7b69fc32f5f8353b9f",
+        "handoffHash": "08217b7ec1efa7b8464087842ce2a7b914dbf2a8f32d66875b07e565fe9f96bf"
+      },
+      {
+        "ts": "2026-12-23T12:56:35.656Z",
+        "phase": "agent-handoff",
+        "role": "tirion_handoff",
+        "status": "succeeded",
+        "inputHash": "d3ecf4b613bc6565a395d8a45b47e6a0e9ceac6178546fdbca5505119c20b0eb",
+        "outputHash": "5243c40933c3a1ff922cffef2e73aab5bbbc43898e6bbaf116e74651722a2b87",
+        "runIdentity": {
+          "commitSha": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+          "fixtureSeed": 1,
+          "checkerHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7"
+        },
+        "to": "receipt_handoff",
+        "handoffPrevHash": "08217b7ec1efa7b8464087842ce2a7b914dbf2a8f32d66875b07e565fe9f96bf",
+        "handoffHash": "73151ca86cb12eeab9970ef2cae6c43cdf4489cb90c08d655f9706980a074999"
+      },
+      {
+        "ts": "2026-12-23T12:57:10.198Z",
+        "phase": "agent-handoff",
+        "role": "receipt_handoff",
+        "status": "succeeded",
+        "inputHash": "c78c16c4029118a416ccd4aeb5d8ed330d9cdf5abb83ad323ac4f4359514a936",
+        "outputHash": "36dd24bc4a0974a83047403fed2c0572a7af315251492c010bbc3b7ee0d59890",
+        "runIdentity": {
+          "commitSha": "48140b7de31e984fca89c21e2bbed52d2a50b4e5",
+          "fixtureSeed": 1,
+          "checkerHash": "92b0a0994310df9d1dcca6c4da0e746a0f5980326a8d2744f2baab3f923816a7"
+        },
+        "to": "run receipt",
+        "handoffPrevHash": "73151ca86cb12eeab9970ef2cae6c43cdf4489cb90c08d655f9706980a074999",
+        "handoffHash": "aeffe31c8f528beac3a4cc8ac1f0e3b0f2147a4970cbd1f2fd08a3b794e5dcfa"
+      }
+    ],
+    "chainValid": true
+  },
+  "failed": [],
+  "chunksOk": 40,
+  "chunksFailed": 0,
+  "fingerprintsMatch": true,
+  "decision": "SAFE TO RELEASE"
+}

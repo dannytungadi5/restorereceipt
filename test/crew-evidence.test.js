@@ -1,45 +1,53 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { echoModel } from "@future-agi/omega-core";
-import { buildCrew } from "../src/crew.js";
-import { makeFixture } from "../src/fixture.js";
-import { readCheckpointChainHead, readHandoffChainHead, readLogRows, validateHandoffs } from "../src/replay-evidence.js";
 
-test("crew run writes valid chained handoff and checkpoint evidence", async () => {
-  const root = mkdtempSync(join(tmpdir(), "crew-evidence-"));
+const projectRoot = fileURLToPath(new URL("..", import.meta.url));
+const worker = join(projectRoot, "test-support", "crew-resume-worker.js");
+
+test("a SIGKILL after a crew checkpoint resumes to SAFE with killedAtChunk in the receipt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-kill-resume-"));
+  const readyPath = join(root, "ready.json");
+  let firstProcess;
   try {
-    const dataDir = join(root, "data");
-    const targetDir = join(root, "target");
-    const logPath = join(root, "run.log.jsonl");
-    const checkpointPath = join(root, "checkpoint.json");
-    const manifest = await makeFixture({ seed: 1, chunks: 1, outDir: dataDir });
-    const check = (restored, entry) => restored.sha256 === entry.sha256 ? "ok" : "drifted";
-    const runIdentity = { commitSha: "a".repeat(40), fixtureSeed: 1, checkerHash: "b".repeat(64) };
-    const crew = buildCrew({
-      manifest,
-      runId: "crew-evidence-test",
-      dataDir,
-      targetDir,
-      check,
-      logPath,
-      checkpointPath,
-      sonarqube: { gate: "PASSED", issuesTotal: 0 },
-      runIdentity,
-      enableAgents: true,
-      modelProvider: echoModel("shift-model"),
-    });
-    const result = await crew.runner.run(crew.workflow, { input: { startedAt: "now" } });
-    assert.equal(result.status, "succeeded");
-    const rows = readLogRows(logPath);
-    const handoffs = rows.filter((row) => row.phase === "agent-handoff");
-    assert.equal(validateHandoffs(handoffs, runIdentity).complete, true);
-    assert.equal(readHandoffChainHead(logPath, runIdentity), handoffs.at(-1).handoffHash);
-    assert.ok(readCheckpointChainHead(logPath, runIdentity).length === 64);
-    assert.throws(() => readHandoffChainHead(logPath, { ...runIdentity, fixtureSeed: 2 }), /handoff evidence chain is invalid/);
+    let workerError = "";
+    firstProcess = spawn(process.execPath, [worker, "start", root], { cwd: projectRoot, stdio: ["ignore", "ignore", "pipe"] });
+    firstProcess.stderr.setEncoding("utf8");
+    firstProcess.stderr.on("data", (chunk) => { workerError += chunk; });
+    let ready = false;
+    for (let attempt = 0; attempt < 2000; attempt += 1) {
+      if (existsSync(readyPath)) {
+        ready = true;
+        break;
+      }
+      if (firstProcess.exitCode !== null) break;
+      await delay(20);
+    }
+    assert.equal(ready, true, `crew process must persist a checkpoint after verifying a chunk: ${workerError}`);
+    const checkpoint = JSON.parse(readFileSync(readyPath, "utf8"));
+    assert.ok(checkpoint.completedNodeIds.includes("verify_batch_0"));
+    assert.ok(checkpoint.nextNodeIds.includes("receipt_handoff"));
+    firstProcess.kill("SIGKILL");
+    await new Promise((resolve) => firstProcess.once("exit", resolve));
+    assert.equal(firstProcess.signalCode, "SIGKILL");
+
+    const resumed = spawnSync(process.execPath, [worker, "resume", root], { cwd: projectRoot, encoding: "utf8", timeout: 60000 });
+    assert.equal(resumed.status, 0, `${resumed.stdout}\n${resumed.stderr}`);
+    const receipt = JSON.parse(readFileSync(join(root, "run", "receipt.json"), "utf8"));
+    const report = readFileSync(join(root, "run", "report.md"), "utf8");
+    assert.equal(receipt.decision, "SAFE TO RELEASE");
+    assert.equal(receipt.chunksOk, 1);
+    assert.equal(receipt.chunksTotal, 1);
+    assert.equal(receipt.crash.killedAtChunk, 1);
+    assert.equal(receipt.agentWorkflow.complete, true);
+    assert.match(report, /Decision: \*\*SAFE TO RELEASE\*\*/);
   } finally {
+    if (firstProcess && firstProcess.exitCode === null) firstProcess.kill("SIGKILL");
     rmSync(root, { recursive: true, force: true });
   }
 });
