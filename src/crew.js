@@ -25,6 +25,9 @@ import { checkpointEntry, handoffEntry, readCheckpointChainHead, readHandoffChai
 import { restoreChunk } from "./restore.js";
 import { verifyChunk } from "./verify.js";
 
+export const BATCH_SIZE = 5;
+
+
 /**
  * @param {{
  *   manifest: { entries: Array<{id:number,table:string,file:string,sha256:string,rows:number}> },
@@ -35,7 +38,7 @@ import { verifyChunk } from "./verify.js";
  *   state?: object, checkpointPlan?: {kind:string,attempt?:number,verifyIds?:number[],restoreIds?:number[]},
  * }} opts
  */
-export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath, checkpointPath, sonarqube, enableAgents = false, modelProvider, state: suppliedState, checkpointPlan = { kind: "full" } }) {
+export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath, checkpointPath, sonarqube, runIdentity, enableAgents = false, modelProvider, state: suppliedState, checkpointPlan = { kind: "full" } }) {
   process.env.OMEGA_TOOL_JOURNAL_DIR = join(dirname(checkpointPath), "tool-journal");
   const state = suppliedState ?? {
     head: chainStep("restorereceipt-genesis", { chunkId: 0, digest: "", status: "genesis" }),
@@ -49,8 +52,8 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
   const byId = new Map(manifest.entries.map((e) => [e.id, e]));
   const priorHandoffs = readHandoffRecords(logPath);
   const priorHandoffsByRole = new Map(priorHandoffs.map((record) => [record.role, record]));
-  let handoffHead = readHandoffChainHead(logPath);
-  let checkpointHead = readCheckpointChainHead(logPath);
+  let handoffHead = readHandoffChainHead(logPath, runIdentity);
+  let checkpointHead = readCheckpointChainHead(logPath, runIdentity);
 
   const restore = tool({
     name: "restore_chunk",
@@ -70,6 +73,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
           chunkId,
           table: entry.table,
           status: out.status,
+          error: out.error ?? null,
           idempotencyKey: out.idempotencyKey,
         });
         done.push(chunkId);
@@ -98,6 +102,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
           table: entry.table,
           status: result.status,
           digest: result.digest,
+          error: result.error ?? null,
           head: state.head,
         });
         verdicts.push({ chunkId, status: result.status });
@@ -108,7 +113,6 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
 
   // Chunks are worked in batches so the graph stays small; each chunk still gets its own
   // log line, its own hash-chain step and its own entry in the receipt.
-  const BATCH = 5;
   const agentModel = "shift-model";
   const useAgents = enableAgents && checkpointPlan.kind !== "recovery";
   const agents = [
@@ -186,14 +190,14 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       steps.push(toolStep(`verify_remaining_${chunkId}`, "verify_chunk", { arguments: { from: chunkId, to: chunkId } }));
     }
   } else {
-    for (let i = 0; i < ids.length; i += BATCH) {
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
       const from = ids[i];
-      const to = ids[Math.min(i + BATCH, ids.length) - 1];
-      steps.push(toolStep(`restore_batch_${i / BATCH}`, "restore_chunk", { arguments: { from, to } }));
-      steps.push(toolStep(`verify_batch_${i / BATCH}`, "verify_chunk", { arguments: { from, to } }));
+      const to = ids[Math.min(i + BATCH_SIZE, ids.length) - 1];
+      steps.push(toolStep(`restore_batch_${i / BATCH_SIZE}`, "restore_chunk", { arguments: { from, to } }));
+      steps.push(toolStep(`verify_batch_${i / BATCH_SIZE}`, "verify_chunk", { arguments: { from, to } }));
     }
   }
-  const lastBatch = Math.ceil(ids.length / BATCH) - 1;
+  const lastBatch = Math.ceil(ids.length / BATCH_SIZE) - 1;
   if (useAgents) {
     steps.push(agentStep("receipt_handoff", agents[2], {
       input: {
@@ -222,11 +226,12 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
         status: event.step?.status ?? "unknown",
         inputHash,
         outputHash,
+        runIdentity,
         to: event.nodeId === "sonar_audit" ? "tirion_handoff" : event.nodeId === "tirion_handoff" ? "receipt_handoff" : "run receipt",
       };
       const prior = priorHandoffsByRole.get(record.role);
       if (prior) {
-        if (prior.status !== record.status || prior.to !== record.to || prior.inputHash !== record.inputHash || prior.outputHash !== record.outputHash) {
+        if (prior.status !== record.status || prior.to !== record.to || prior.inputHash !== record.inputHash || prior.outputHash !== record.outputHash || JSON.stringify(prior.runIdentity) !== JSON.stringify(record.runIdentity)) {
           throw new Error("replayed handoff does not match its prior evidence; refusing to continue");
         }
         return;
@@ -248,6 +253,7 @@ export function buildCrew({ manifest, runId, dataDir, targetDir, check, logPath,
       completedNodeIds: event.checkpoint.completedNodeIds,
       nextNodeIds: event.checkpoint.nextNodeIds,
       stateHead: state.head,
+      runIdentity,
       plan: checkpointPlan,
     };
     const checkpointChain = checkpointEntry(checkpointHead, checkpointSummary);

@@ -25,25 +25,43 @@ export function restoreChunk({ entry, runId, dataDir, targetDir, doneSet }) {
     return { chunkId: entry.id, status: "skipped", idempotencyKey };
   }
   const source = join(dataDir, entry.file);
+  let failure = "";
+  let raw;
   if (!existsSync(source)) {
-    throw new Error(`Chunk source file not found: ${source} (chunk ${entry.id})`);
+    failure = "source chunk file is missing";
+  } else {
+    try {
+      raw = gunzipSync(readFileSync(source));
+    } catch {
+      failure = "source chunk could not be decompressed";
+    }
   }
-  const raw = gunzipSync(readFileSync(source));
-  const parsed = JSON.parse(raw.toString("utf8"));
-  // A chunk whose payload is not the row array still gets restored: the restorer's job is to
-  // put back what the backup holds, and the verifier is what judges whether that is acceptable.
+
+  let parsed;
+  if (!failure) {
+    try {
+      parsed = JSON.parse(raw.toString("utf8"));
+    } catch {
+      failure = "source chunk contains unreadable JSON";
+    }
+  }
+
+  // A bad source still gets a durable target marker so the normal checker can produce a
+  // chunk-level refusal, receipt and report instead of aborting the workflow without evidence.
+  if (failure) parsed = { __restoreError: failure };
 
   mkdirSync(targetDir, { recursive: true });
   const target = join(targetDir, `chunk-${entry.id}.json`);
   const tmp = `${target}.tmp`;
   writeFileSync(tmp, JSON.stringify(parsed));
   renameSync(tmp, target);
-  return {
+  const result = {
     chunkId: entry.id,
     table: entry.table,
-    status: "restored",
+    status: failure ? "corrupt" : "restored",
     idempotencyKey,
-    bytes: raw.byteLength,
+    bytes: raw?.byteLength ?? 0,
     rows: Array.isArray(parsed) ? parsed.length : null,
   };
+  return failure ? { ...result, error: failure } : result;
 }

@@ -35,7 +35,8 @@ export function renderMorningReport(receipt, manifest, dataDir) {
       const action = sourceMatches ? "restore again from the source copy" : "replace the source copy";
       const table = String(failed.table).replaceAll("|", "\\|").replace(/[\r\n]/g, " ");
       const status = String(failed.status).replaceAll("|", "\\|").replace(/[\r\n]/g, " ");
-      lines.push(`- Chunk ${failed.chunk} (${table}), ${status}. ${sourceStatus} Action: ${action}.`);
+      const detail = failed.error ? ` Evidence: ${String(failed.error).replaceAll("|", "\\|").replace(/[\r\n]/g, " ")}.` : "";
+      lines.push(`- Chunk ${failed.chunk} (${table}), ${status}.${detail} ${sourceStatus} Action: ${action}.`);
     }
   }
   return `${lines.join("\n")}\n`;

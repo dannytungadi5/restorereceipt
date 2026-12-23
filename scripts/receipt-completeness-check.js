@@ -20,6 +20,11 @@ const evidence = {
   sonarBranch: "main",
   sonarRevision: "a".repeat(40),
 };
+const mutationDetail = Array.from({ length: 12 }, (_, index) => {
+  const kind = ["object-payload", "empty-array", "duplicate-rows", "value-drift", "truncated-rows"][index % 5];
+  const status = { "object-payload": "corrupt", "empty-array": "short", "duplicate-rows": "drifted", "value-drift": "drifted", "truncated-rows": "short" }[kind];
+  return { chunk: index + 1, kind, status, expectedStatus: status, caught: true };
+});
 const base = {
   runId: "receipt-completeness-check",
   startedAt: "2026-12-23T00:00:00.000Z",
@@ -38,10 +43,11 @@ const base = {
   mutation: {
     total: 12,
     caught: 12,
+    detail: mutationDetail,
     commitSha: evidence.commitSha,
     runId: evidence.runId,
     checkerHash: evidence.checkerHash,
-    fixtureIdentity: evidence.fixtureIdentity,
+    runFixtureIdentity: evidence.fixtureIdentity,
     mutationFixture: { seed: 7, chunks: 24, manifestDigest: "e".repeat(64), identity: fixtureIdentity({ seed: 7, chunks: 24, manifestDigest: "e".repeat(64) }) },
   },
   checkerSource: evidence.checkerSource,
@@ -66,8 +72,15 @@ try {
   assert.throws(() => writeReceipt(dir, partial), /incomplete receipt/);
   const full = buildReceipt({ ...base, results: rows(40) }, evidence);
   assert.equal(full.decision, "SAFE TO RELEASE", "a complete, otherwise-passing receipt remains eligible");
-  const path = writeReceipt(dir, full);
-  assert.equal(JSON.parse(readFileSync(path, "utf8")).results.length, 40);
+  const fullPath = writeReceipt(dir, full);
+  assert.equal(JSON.parse(readFileSync(fullPath, "utf8")).results.length, 40);
+  const corruptResults = rows(40);
+  corruptResults[0] = { ...corruptResults[0], status: "corrupt", error: "source chunk could not be decompressed" };
+  const rejected = buildReceipt({ ...base, results: corruptResults }, evidence);
+  assert.equal(rejected.decision, "DO NOT RELEASE");
+  assert.equal(rejected.failed[0].error, "source chunk could not be decompressed");
+  const rejectedPath = writeReceipt(dir, rejected);
+  assert.equal(JSON.parse(readFileSync(rejectedPath, "utf8")).decision, "DO NOT RELEASE");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

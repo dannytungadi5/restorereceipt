@@ -8,6 +8,20 @@ const HANDOFF_TARGETS = ["tirion_handoff", "receipt_handoff", "run receipt"];
 export const HANDOFF_GENESIS = createHash("sha256").update("restorereceipt-handoff-genesis").digest("hex");
 export const CHECKPOINT_GENESIS = createHash("sha256").update("restorereceipt-checkpoint-genesis").digest("hex");
 
+function hasRunIdentity(identity) {
+  return Boolean(identity && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(identity.commitSha ?? "") &&
+    Number.isSafeInteger(identity.fixtureSeed) && identity.fixtureSeed >= 0 &&
+    HASH_RE.test(identity.checkerHash ?? ""));
+}
+
+function matchesRunIdentity(actual, expected) {
+  return hasRunIdentity(actual) && (!expected || (
+    actual.commitSha === expected.commitSha &&
+    actual.fixtureSeed === expected.fixtureSeed &&
+    actual.checkerHash === expected.checkerHash
+  ));
+}
+
 function hashJson(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -19,6 +33,7 @@ export function handoffEntry(previousHash, record) {
     status: record.status,
     inputHash: record.inputHash,
     outputHash: record.outputHash,
+    runIdentity: record.runIdentity,
   };
   return {
     handoffPrevHash: previousHash,
@@ -26,7 +41,7 @@ export function handoffEntry(previousHash, record) {
   };
 }
 
-export function validateHandoffs(records) {
+export function validateHandoffs(records, expectedIdentity) {
   let previousHash = HANDOFF_GENESIS;
   let valid = true;
   const roles = [];
@@ -34,7 +49,8 @@ export function validateHandoffs(records) {
     const index = HANDOFF_ROLES.indexOf(record.role);
     if (index !== roles.length || record.to !== HANDOFF_TARGETS[index] ||
         !["succeeded", "error", "failed", "unknown"].includes(record.status) ||
-        !HASH_RE.test(record.inputHash ?? "") || !HASH_RE.test(record.outputHash ?? "")) {
+        !HASH_RE.test(record.inputHash ?? "") || !HASH_RE.test(record.outputHash ?? "") ||
+        !matchesRunIdentity(record.runIdentity, expectedIdentity)) {
       valid = false;
       break;
     }
@@ -50,15 +66,15 @@ export function validateHandoffs(records) {
   return { valid, complete, head: previousHash, roles };
 }
 
-export function readHandoffRecords(logPath) {
+export function readHandoffRecords(logPath, expectedIdentity) {
   const records = readLogRows(logPath).filter((row) => row.phase === "agent-handoff");
-  const result = validateHandoffs(records);
+  const result = validateHandoffs(records, expectedIdentity);
   if (!result.valid) throw new Error("handoff evidence chain is invalid; refusing to continue");
   return records;
 }
 
-export function readHandoffChainHead(logPath) {
-  return validateHandoffs(readHandoffRecords(logPath)).head;
+export function readHandoffChainHead(logPath, expectedIdentity) {
+  return validateHandoffs(readHandoffRecords(logPath, expectedIdentity), expectedIdentity).head;
 }
 
 export function checkpointEntry(previousHash, summary) {
@@ -68,7 +84,7 @@ export function checkpointEntry(previousHash, summary) {
   };
 }
 
-export function validateCheckpointChain(logPath, saved) {
+export function validateCheckpointChain(logPath, saved, expectedIdentity) {
   const rows = readLogRows(logPath);
   const checkpoints = rows.filter((row) => row.phase === "checkpoint");
   if (checkpoints.length === 0) throw new Error("checkpoint evidence chain is missing; refusing to resume");
@@ -77,7 +93,7 @@ export function validateCheckpointChain(logPath, saved) {
   for (const row of checkpoints) {
     const summary = row.checkpointSummary;
     const expected = checkpointEntry(previousHash, summary);
-    if (!summary || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
+    if (!summary || !matchesRunIdentity(summary.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
       throw new Error("checkpoint evidence chain is invalid; refusing to resume");
     }
     previousHash = expected.checkpointHash;
@@ -95,18 +111,36 @@ export function validateCheckpointChain(logPath, saved) {
   return previousHash;
 }
 
-export function readCheckpointChainHead(logPath) {
+export function readCheckpointChainHead(logPath, expectedIdentity) {
   const checkpoints = readLogRows(logPath).filter((row) => row.phase === "checkpoint");
   if (checkpoints.length === 0) return CHECKPOINT_GENESIS;
   let previousHash = CHECKPOINT_GENESIS;
   for (const row of checkpoints) {
     const expected = checkpointEntry(previousHash, row.checkpointSummary);
-    if (row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
+    if (!matchesRunIdentity(row.checkpointSummary?.runIdentity, expectedIdentity) || row.checkpointPrevHash !== previousHash || row.checkpointHash !== expected.checkpointHash) {
       throw new Error("checkpoint evidence chain is invalid; refusing to continue");
     }
     previousHash = expected.checkpointHash;
   }
   return previousHash;
+}
+
+export function checkpointLastVerifiedChunk(checkpoint, manifest, verifiedSet, batchSize = 5) {
+  const completed = new Set(checkpoint?.completedNodeIds ?? []);
+  const verified = [];
+  for (const nodeId of completed) {
+    const batch = /^verify_batch_(\d+)$/.exec(nodeId);
+    if (batch) {
+      const start = Number(batch[1]) * batchSize;
+      for (const entry of manifest.entries.slice(start, start + batchSize)) {
+        if (verifiedSet.has(entry.id)) verified.push(Number(entry.id));
+      }
+      continue;
+    }
+    const recovery = /^verify_remaining_(\d+)$/.exec(nodeId);
+    if (recovery && verifiedSet.has(Number(recovery[1]))) verified.push(Number(recovery[1]));
+  }
+  return verified.length ? Math.max(...verified) : null;
 }
 
 export function readLogRows(path) {

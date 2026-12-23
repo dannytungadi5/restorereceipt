@@ -16,6 +16,7 @@ import { makeFixture } from "../src/fixture.js";
 import { getChecker } from "../src/tirion.js";
 import { fixtureIdentity, resolveBranch, resolveCommitSha, sha256Hex } from "../src/identity.js";
 import { readSonarSnapshot } from "../src/sonar.js";
+import { EXPECTED_STATUS_BY_KIND } from "../src/mutation-evidence.js";
 import { verifyChunk } from "../src/verify.js";
 
 const runId = process.env.RUN_ID ?? "";
@@ -95,7 +96,7 @@ if (!check) {
     commitSha,
     runId,
     checkerHash: "",
-    fixtureIdentity: runFixtureIdentity,
+    runFixtureIdentity,
     mutationFixture,
   };
   writeFileSync(join(work, "result.json"), JSON.stringify(out, null, 2));
@@ -110,9 +111,10 @@ for (const { entry, kind } of cases) {
   const { restoreChunk } = await import("../src/restore.js");
   restoreChunk({ entry, runId: "mutation", dataDir, targetDir, doneSet: new Set() });
   const result = verifyChunk({ entry, targetDir, check });
-  const hit = result.status !== "ok";
+  const expectedStatus = EXPECTED_STATUS_BY_KIND[kind];
+  const hit = result.status === expectedStatus;
   if (hit) caught += 1;
-  detail.push({ chunk: entry.id, kind, status: result.status, caught: hit });
+  detail.push({ chunk: entry.id, kind, status: result.status, expectedStatus, caught: hit });
 }
 
 const out = {
@@ -122,7 +124,7 @@ const out = {
   checkerHash: check.loadedHash,
   commitSha,
   runId,
-  fixtureIdentity: runFixtureIdentity,
+  runFixtureIdentity,
   mutationFixture,
   set: createHash("sha256").update(JSON.stringify(detail)).digest("hex").slice(0, 16),
   detail,

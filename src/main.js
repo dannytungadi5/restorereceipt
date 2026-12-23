@@ -12,13 +12,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildCrew } from "./crew.js";
+import { BATCH_SIZE, buildCrew } from "./crew.js";
 import { makeFixture } from "./fixture.js";
 import { appendToLog, fingerprint } from "./fingerprint.js";
 import { CHECKER_PATH, committedFileBytes, fixtureIdentity, resolveBranch, resolveCommitSha, sha256Hex } from "./identity.js";
 import { assertMutationEvidence } from "./mutation-evidence.js";
 import { readControlFingerprint } from "./control-evidence.js";
-import { readHandoffChainHead, validateCheckpointChain, validateHandoffs, readLogRows } from "./replay-evidence.js";
+import { checkpointLastVerifiedChunk, readHandoffChainHead, validateCheckpointChain, validateHandoffs, readLogRows } from "./replay-evidence.js";
 import { buildReceipt, decide, reasonFor, writeReceipt } from "./receipt.js";
 import { generatedCheckerHash, getChecker } from "./tirion.js";
 import { SONAR_PROJECT_KEY, readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
@@ -103,6 +103,7 @@ async function main() {
     byteIdentical: Boolean(check && committedCheckerBytes && diskCheckerBytes &&
       Buffer.from(diskCheckerBytes).equals(committedCheckerBytes) && check.loadedHash === sha256Hex(diskCheckerBytes)),
   };
+  const runIdentity = { commitSha, fixtureSeed: runSeed, checkerHash };
   const currentRunEvidence = {
     commitSha,
     checkerHash,
@@ -163,10 +164,11 @@ async function main() {
     throw new Error("invalid saved checkpoint; refusing to resume");
   }
   if (resumed) {
-    validateCheckpointChain(logPath, saved);
-    readHandoffChainHead(logPath);
+    validateCheckpointChain(logPath, saved, runIdentity);
+    readHandoffChainHead(logPath, runIdentity);
   }
   const before = saved?.checkpoint ?? null;
+  let killedAtChunk = null;
   const checkpointPlan = resumed ? validateCheckpointPlan(saved?.plan, manifest) : { kind: "full" };
   let crew = buildCrew({
     manifest,
@@ -177,6 +179,7 @@ async function main() {
     logPath,
     checkpointPath,
     sonarqube,
+    runIdentity,
     enableAgents: process.env.ENABLE_CREW_AGENTS === "1",
     checkpointPlan,
   });
@@ -202,10 +205,11 @@ async function main() {
         replayHead = chainStep(replayHead, { chunkId: rec.chunkId, digest: rec.digest, status: rec.status });
         if (rec.head !== replayHead) throw new Error("verification hash chain is invalid; refusing to resume");
         state.verifiedSet.add(rec.chunkId);
-        state.results.push({ chunk: rec.chunkId, table: rec.table, status: rec.status, digest: rec.digest, rows: null });
+        state.results.push({ chunk: rec.chunkId, table: rec.table, status: rec.status, digest: rec.digest, rows: null, ...(rec.error ? { error: rec.error } : {}) });
         state.head = replayHead;
       }
     }
+    killedAtChunk = checkpointLastVerifiedChunk(before, manifest, state.verifiedSet, BATCH_SIZE);
     appendToLog(logPath, {
       ts: new Date().toISOString(),
       phase: "resume",
@@ -253,6 +257,7 @@ async function main() {
       logPath,
       checkpointPath,
       sonarqube,
+      runIdentity,
       enableAgents: false,
       checkpointPlan: recoveryPlan,
       state,
@@ -322,7 +327,7 @@ async function main() {
     return;
   }
 
-  const agentWorkflow = readAgentWorkflow(logPath);
+  const agentWorkflow = readAgentWorkflow(logPath, runIdentity);
   if (!agentWorkflow.enabled) {
     appendToLog(logPath, {
       ts: new Date().toISOString(),
@@ -356,7 +361,7 @@ async function main() {
     manifestDigest,
     fixtureSeed: runSeed,
     fixtureIdentity: runFixtureIdentity,
-    crash: resumed ? { killedAtChunk: before.killedAtChunk ?? null, resumedFromSuperstep: before.superstep } : null,
+    crash: resumed ? { killedAtChunk, resumedFromSuperstep: before.superstep } : null,
     mutation: releaseEvidence?.mutation ?? { total: 0, caught: 0 },
     checkerSource: check.source,
     sonarqube,
@@ -423,17 +428,17 @@ function validateCheckpointPlan(plan, manifest) {
 }
 
 /* Sonar state is fetched live for each run. No file or environment override can make a failed gate look green. */
-function readAgentWorkflow(path) {
+function readAgentWorkflow(path, runIdentity) {
   const records = [];
   let chainValid = false;
   try {
     const rows = readLogRows(path);
     records.push(...rows.filter((item) => item.phase === "agent-handoff"));
-    chainValid = validateHandoffs(records).valid;
+    chainValid = validateHandoffs(records, runIdentity).valid;
   } catch {
     chainValid = false;
   }
-  const chain = validateHandoffs(records);
+  const chain = validateHandoffs(records, runIdentity);
   const complete = chainValid && chain.complete;
   return { enabled: process.env.ENABLE_CREW_AGENTS === "1", complete, roles: chain.roles, handoffs: records, chainValid };
 }

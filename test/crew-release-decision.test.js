@@ -18,6 +18,11 @@ const runEvidence = {
   sonarBranch: "main",
   sonarRevision: "a".repeat(40),
 };
+const mutationDetail = Array.from({ length: 12 }, (_, index) => {
+  const kind = ["object-payload", "empty-array", "duplicate-rows", "value-drift", "truncated-rows"][index % 5];
+  const status = { "object-payload": "corrupt", "empty-array": "short", "duplicate-rows": "drifted", "value-drift": "drifted", "truncated-rows": "short" }[kind];
+  return { chunk: index + 1, kind, status, expectedStatus: status, caught: true };
+});
 const base = {
   runId: "crew-release-decision-test",
   startedAt: "2026-12-23T00:00:00.000Z",
@@ -42,10 +47,11 @@ const base = {
   mutation: {
     total: 12,
     caught: 12,
+    detail: mutationDetail,
     commitSha: runEvidence.commitSha,
     runId: runEvidence.runId,
     checkerHash: runEvidence.checkerHash,
-    fixtureIdentity: runEvidence.fixtureIdentity,
+    runFixtureIdentity: runEvidence.fixtureIdentity,
     mutationFixture: {
       seed: 7,
       chunks: 24,

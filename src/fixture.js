@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 /**
@@ -76,4 +78,27 @@ export async function makeFixture({ seed = 1, chunks = 40, outDir = 'fixture/dat
   const manifest = { seed, chunks, entries };
   writeFileSync(join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
+}
+
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const options = { seed: Number(process.env.FIXTURE_SEED ?? 1), chunks: Number(process.env.FIXTURE_CHUNKS ?? 40), outDir: process.env.FIXTURE_DIR ?? "fixture/data" };
+  for (let index = 0; index < args.length; index += 1) {
+    const key = args[index];
+    if (!["--seed", "--chunks", "--out-dir"].includes(key) || args[index + 1] === undefined) {
+      throw new Error("usage: npm run fixture [--seed N] [--chunks N] [--out-dir PATH]");
+    }
+    const value = args[++index];
+    if (key === "--seed") options.seed = Number(value);
+    if (key === "--chunks") options.chunks = Number(value);
+    if (key === "--out-dir") options.outDir = value;
+  }
+  if (!Number.isSafeInteger(options.seed) || options.seed < 0 || options.seed > 0xffffffff ||
+      !Number.isSafeInteger(options.chunks) || options.chunks < 1 || options.chunks > 10000 ||
+      typeof options.outDir !== "string" || options.outDir.length === 0) {
+    throw new Error("fixture seed must be 0..4294967295, chunks 1..10000, and output directory must be non-empty");
+  }
+  const manifest = await makeFixture(options);
+  console.log(`fixture generated: seed ${manifest.seed}, ${manifest.chunks} chunks at ${options.outDir}`);
 }

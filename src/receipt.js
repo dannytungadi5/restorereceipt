@@ -1,20 +1,22 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { classifyMutationEvidence } from "./mutation-evidence.js";
 import { SONAR_PROJECT_KEY } from "./sonar.js";
 
 /**
  * @typedef {'ok' | 'corrupt' | 'drifted' | 'short'} ChunkStatus
- * @typedef {{ chunk: number, table: string, status: ChunkStatus }} ChunkResult
- * @typedef {{ killedAtChunk: number, resumedFromChunk: number } | null} CrashInfo
+ * @typedef {{ chunk: number, table: string, status: ChunkStatus, error?: string }} ChunkResult
+ * @typedef {{ killedAtChunk: number|null, resumedFromChunk: number } | null} CrashInfo
  * @typedef {{ total: number, caught: number, commitSha:string, runId:string, checkerHash:string,
- *   fixtureIdentity:string, mutationFixture:{seed:number,chunks:number,manifestDigest:string,identity:string} }} MutationInfo
+ *   runFixtureIdentity:string, mutationFixture:{seed:number,chunks:number,manifestDigest:string,identity:string},
+ *   detail:Array<{chunk:number,kind:string,status:string,expectedStatus:string,caught:boolean}> }} MutationInfo
  * @typedef {{
  *   gate: string, project: string, branch: string, source: string, checkedAt: string,
  *   analysisAt: string, analysisId: string, revision: string, issuesTotal: number|null,
  *   findings: Array<{rule:string,severity:string,file:string,line:number|null,status:string}>,
  *   conditions: Array<{metric:string,status:string,actual:string,threshold:string}>, evidenceHash: string
  * }} SonarqubeInfo
- * @typedef {{ enabled:boolean, complete:boolean, chainValid:boolean, roles:string[], handoffs:Array<{role:string,to:string,status:string,inputHash:string,outputHash:string,handoffPrevHash:string,handoffHash:string}> }} AgentWorkflowInfo
+ * @typedef {{ enabled:boolean, complete:boolean, chainValid:boolean, roles:string[], handoffs:Array<{role:string,to:string,status:string,inputHash:string,outputHash:string,runIdentity:{commitSha:string,fixtureSeed:number,checkerHash:string},handoffPrevHash:string,handoffHash:string}> }} AgentWorkflowInfo
  * @typedef {{ path:string, source:'tirion'|'committed'|'unavailable', loadedHash:string, committedHash:string, byteIdentical:boolean }} CheckerArtifactInfo
  * @typedef {{
  *   runId: string, startedAt: string, endedAt: string, chunksTotal: number,
@@ -48,7 +50,7 @@ const COMMIT_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 export function buildReceipt(input, currentRunEvidence) {
   const failed = input.results
     .filter((r) => r.status !== "ok")
-    .map(({ chunk, table, status }) => ({ chunk, table, status }));
+    .map(({ chunk, table, status, error }) => error ? { chunk, table, status, error } : { chunk, table, status });
   const receipt = {
     schema: /** @type {const} */ (1),
     ...input,
@@ -103,7 +105,7 @@ export function reasonFor(receipt, currentRunEvidence) {
   if (receipt.results.length !== receipt.chunksTotal) {
     reasons.push(`verified ${receipt.results.length} of ${receipt.chunksTotal} chunks`);
   }
-  reasons.push(...receipt.failed.map((r) => `chunk ${r.chunk} (${r.table}) ${r.status}`));
+  reasons.push(...receipt.failed.map((r) => `chunk ${r.chunk} (${r.table}) ${r.status}${r.error ? `: ${r.error}` : ""}`));
   if (!receipt.fingerprintsMatch) reasons.push("fingerprint does not match control");
   if (receipt.mutation.total <= 0) reasons.push("mutation set was not run");
   else if (receipt.mutation.caught !== receipt.mutation.total) {
@@ -151,7 +153,7 @@ function runEvidenceMismatches(receipt, currentRunEvidence) {
   if (!receipt.mutation || receipt.mutation.commitSha !== currentRunEvidence.commitSha) reasons.push("mutation evidence commit mismatch");
   if (receipt.mutation?.runId !== currentRunEvidence.runId) reasons.push("mutation evidence run id mismatch");
   if (receipt.mutation?.checkerHash !== currentRunEvidence.checkerHash) reasons.push("mutation evidence checker hash mismatch");
-  if (receipt.mutation?.fixtureIdentity !== currentRunEvidence.fixtureIdentity) reasons.push("mutation evidence fixture identity mismatch");
+  if (receipt.mutation?.runFixtureIdentity !== currentRunEvidence.fixtureIdentity) reasons.push("mutation evidence run fixture identity mismatch");
   if (!COMMIT_RE.test(currentRunEvidence.commitSha ?? "") || receipt.commitSha !== currentRunEvidence.commitSha) {
     reasons.push("receipt commit does not match the current run");
   }
@@ -169,9 +171,15 @@ function runEvidenceMismatches(receipt, currentRunEvidence) {
     reasons.push("committed checker hash does not match the current run SHA");
   }
   if (!COMMIT_RE.test(receipt.mutation?.commitSha ?? "") || !/^[A-Za-z0-9_.-]{1,200}$/.test(receipt.mutation?.runId ?? "") ||
-      !HASH_RE.test(receipt.mutation?.checkerHash ?? "") || !HASH_RE.test(receipt.mutation?.fixtureIdentity ?? "")) {
+      !HASH_RE.test(receipt.mutation?.checkerHash ?? "") || !HASH_RE.test(receipt.mutation?.runFixtureIdentity ?? "")) {
     reasons.push("mutation evidence identity is invalid");
   }
+  reasons.push(...classifyMutationEvidence(receipt.mutation, {
+    commitSha: currentRunEvidence.commitSha,
+    runId: currentRunEvidence.runId,
+    checkerHash: currentRunEvidence.checkerHash,
+    fixtureIdentity: currentRunEvidence.fixtureIdentity,
+  }));
   if (currentRunEvidence.sonarProject !== SONAR_PROJECT_KEY || receipt.sonarqube.project !== SONAR_PROJECT_KEY) {
     reasons.push("sonarqube project does not match the pinned project");
   }

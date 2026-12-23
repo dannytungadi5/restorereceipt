@@ -39,7 +39,11 @@ if [[ "$CONTINUE_SHIFT" -eq 1 ]]; then
   mapfile -t values < <(node - "$STATE" <<'NODE'
 const fs = require('node:fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-if (s.schema !== 2 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1) throw new Error('invalid shift state');
+if (s.schema !== 2 || !s.shiftId || !Number.isInteger(s.nextPass) || s.nextPass < 1 ||
+    !Number.isSafeInteger(s.activeSeed) || s.activeSeed < 0 ||
+    !/^[a-f0-9]{64}$/i.test(s.activeManifestDigest ?? '') ||
+    !/^[a-f0-9]{64}$/i.test(s.activeCheckerHash ?? '') ||
+    !/^[a-f0-9]{40}$/i.test(s.commitSha ?? '')) throw new Error('invalid shift state or missing recorded run identity');
 for (const value of [s.shiftId, s.startedAt, s.nextPass, s.activeRunId ?? '', s.activeSeed ?? '', s.completedSeconds ?? 0, s.segment ?? 0, s.commitSha ?? '', s.activeManifestDigest ?? '', s.activeCheckerHash ?? '']) console.log(value);
 NODE
   )
@@ -57,14 +61,20 @@ NODE
     echo "shift commit does not match the checked-out commit; refusing to continue" >&2
     exit 2
   fi
-  if [[ -f fixture/data/manifest.json ]]; then
-    saved_manifest_digest=$(sha256sum fixture/data/manifest.json | cut -d' ' -f1)
-    saved_checker_hash=$(sha256sum src/generated/check-chunk.js | cut -d' ' -f1)
-    saved_fixture_seed=$(node -e 'const m=require("node:fs").readFileSync("fixture/data/manifest.json","utf8");console.log(JSON.parse(m).seed)')
-    if [[ "$saved_fixture_seed" != "$ACTIVE_SEED" || "$saved_manifest_digest" != "$ACTIVE_MANIFEST_DIGEST" || "$saved_checker_hash" != "$ACTIVE_CHECKER_HASH" ]]; then
-      echo "shift fixture or checker identity differs from the prior leg; refusing to continue" >&2
-      exit 2
-    fi
+  if [[ ! -f fixture/data/manifest.json ]]; then
+    echo "continuation requested but the fixture manifest is missing; refusing to continue" >&2
+    exit 2
+  fi
+  if [[ ! -f src/generated/check-chunk.js ]]; then
+    echo "continuation requested but the committed checker file is missing; refusing to continue" >&2
+    exit 2
+  fi
+  saved_manifest_digest=$(sha256sum fixture/data/manifest.json | cut -d' ' -f1)
+  saved_checker_hash=$(sha256sum src/generated/check-chunk.js | cut -d' ' -f1)
+  saved_fixture_seed=$(node -e 'const m=JSON.parse(require("node:fs").readFileSync("fixture/data/manifest.json","utf8"));if(!Number.isSafeInteger(m.seed))process.exit(2);console.log(m.seed)')
+  if [[ "$saved_fixture_seed" != "$ACTIVE_SEED" || "$saved_manifest_digest" != "$ACTIVE_MANIFEST_DIGEST" || "$saved_checker_hash" != "$ACTIVE_CHECKER_HASH" ]]; then
+    echo "shift fixture or checker identity differs from the recorded state; refusing to continue" >&2
+    exit 2
   fi
 else
   SHIFT_ID="night-$(date +%Y%m%dT%H%M%S)-$$"
@@ -121,6 +131,8 @@ while [[ "$(date +%s)" -lt "$SEGMENT_END" ]]; do
 
   if [[ -n "$ACTIVE_RUN_ID" && -f "runs/$ACTIVE_RUN_ID/checkpoint.json" ]]; then
     resuming=1
+    seed="$ACTIVE_SEED"
+    export FIXTURE_SEED="$seed"
     RUN_ID="$ACTIVE_RUN_ID"
     export RUN_ID
     if [[ ! -f fixture/data/manifest.json ]]; then
@@ -210,7 +222,6 @@ NODE
   fp=$(node -e "try{const r=require('./runs/${RUN_ID}/receipt.json');console.log(r.decision+' fingerprint='+r.fingerprint+' failed='+r.chunksFailed)}catch(e){console.log('no-receipt')}" 2>/dev/null)
   log_line "$(date -Is) pass ${PASS} seed ${seed} exit ${run_exit} ${fp}"
   ACTIVE_RUN_ID=""
-  ACTIVE_SEED=0
   PASS=$((PASS + 1))
   write_state
 

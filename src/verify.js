@@ -35,6 +35,9 @@ export function verifyChunk({ entry, targetDir, check }) {
   const digest = sha256Hex(bytes);
   const parsed = JSON.parse(bytes.toString("utf8"));
   const rows = Array.isArray(parsed) ? parsed.length : 0;
+  if (parsed && typeof parsed === "object" && typeof parsed.__restoreError === "string") {
+    return { chunk: entry.id, table: entry.table, status: "corrupt", digest, rows, error: parsed.__restoreError };
+  }
 
   if (typeof check !== "function") {
     throw new Error("checker unavailable");

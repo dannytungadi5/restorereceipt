@@ -187,23 +187,30 @@ export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube)
     return null;
   }
 
-  // Validation: a good chunk must be ok, a tampered one must not be.
+  // Validation requires exact classifications for clean, drifted, malformed and short payloads.
   const good = Buffer.from(JSON.stringify([{ id: 1, amount: 10, note: "a" }]));
   const goodEntry = { id: 1, table: "orders", sha256: createHash("sha256").update(good).digest("hex"), rows: 1 };
-  const bad = Buffer.from(JSON.stringify([{ id: 1, amount: 11, note: "a" }]));
+  const drifted = Buffer.from(JSON.stringify([{ id: 1, amount: 11, note: "a" }]));
   const goodPayload = { bytes: good, sha256: goodEntry.sha256, rows: 1 };
-  const badPayload = { bytes: bad, sha256: createHash("sha256").update(bad).digest("hex"), rows: 1 };
+  const driftedPayload = { bytes: drifted, sha256: createHash("sha256").update(drifted).digest("hex"), rows: 1 };
+  const corruptPayload = { bytes: Buffer.from("{}"), sha256: "0".repeat(64), rows: 1 };
+  const shortPayload = { bytes: Buffer.from("[]"), sha256: "1".repeat(64), rows: 0 };
   let okGood;
-  let okBad;
+  let okDrifted;
+  let okCorrupt;
+  let okShort;
   try {
     okGood = check(goodPayload, goodEntry) === "ok";
-    okBad = check(badPayload, goodEntry) !== "ok";
+    okDrifted = check(driftedPayload, goodEntry) === "drifted";
+    okCorrupt = check(corruptPayload, goodEntry) === "corrupt";
+    okShort = check(shortPayload, goodEntry) === "short";
   } catch (err) {
     log(logPath, { phase: "tirion", action: "validate-checker", ok: false, why: String(err) });
     return null;
   }
-  log(logPath, { phase: "tirion", action: "validate-checker", ok: okGood && okBad, good: okGood, bad: okBad });
-  if (!okGood || !okBad) {
+  const classificationOk = okGood && okDrifted && okCorrupt && okShort;
+  log(logPath, { phase: "tirion", action: "validate-checker", ok: classificationOk, good: okGood, drifted: okDrifted, corrupt: okCorrupt, short: okShort });
+  if (!classificationOk) {
     if (checkerSource === "committed") {
       log(logPath, { phase: "tirion", action: "validate-checker-repair", ok: false, why: "committed checker failed validation; preserved" });
       return null;
@@ -216,7 +223,10 @@ export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube)
       const retry = mod.checkChunk;
       if (typeof retry !== "function") return null;
       const afterImportBytes = readFileSync(GENERATED);
-      const again = retry(goodPayload, goodEntry) === "ok" && retry(badPayload, goodEntry) !== "ok";
+      const again = retry(goodPayload, goodEntry) === "ok" &&
+        retry(driftedPayload, goodEntry) === "drifted" &&
+        retry(corruptPayload, goodEntry) === "corrupt" &&
+        retry(shortPayload, goodEntry) === "short";
       log(logPath, { phase: "tirion", action: "validate-checker-repair", ok: again });
       return again && loadedBytes.equals(afterImportBytes) ? attachCheckerEvidence(retry, checkerSource, loadedBytes) : null;
     } catch {

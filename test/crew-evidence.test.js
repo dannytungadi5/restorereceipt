@@ -17,6 +17,7 @@ test("crew run writes valid chained handoff and checkpoint evidence", async () =
     const checkpointPath = join(root, "checkpoint.json");
     const manifest = await makeFixture({ seed: 1, chunks: 1, outDir: dataDir });
     const check = (restored, entry) => restored.sha256 === entry.sha256 ? "ok" : "drifted";
+    const runIdentity = { commitSha: "a".repeat(40), fixtureSeed: 1, checkerHash: "b".repeat(64) };
     const crew = buildCrew({
       manifest,
       runId: "crew-evidence-test",
@@ -26,6 +27,7 @@ test("crew run writes valid chained handoff and checkpoint evidence", async () =
       logPath,
       checkpointPath,
       sonarqube: { gate: "PASSED", issuesTotal: 0 },
+      runIdentity,
       enableAgents: true,
       modelProvider: echoModel("shift-model"),
     });
@@ -33,9 +35,10 @@ test("crew run writes valid chained handoff and checkpoint evidence", async () =
     assert.equal(result.status, "succeeded");
     const rows = readLogRows(logPath);
     const handoffs = rows.filter((row) => row.phase === "agent-handoff");
-    assert.equal(validateHandoffs(handoffs).complete, true);
-    assert.equal(readHandoffChainHead(logPath), handoffs.at(-1).handoffHash);
-    assert.ok(readCheckpointChainHead(logPath).length === 64);
+    assert.equal(validateHandoffs(handoffs, runIdentity).complete, true);
+    assert.equal(readHandoffChainHead(logPath, runIdentity), handoffs.at(-1).handoffHash);
+    assert.ok(readCheckpointChainHead(logPath, runIdentity).length === 64);
+    assert.throws(() => readHandoffChainHead(logPath, { ...runIdentity, fixtureSeed: 2 }), /handoff evidence chain is invalid/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
