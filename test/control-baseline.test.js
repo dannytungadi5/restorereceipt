@@ -13,14 +13,18 @@ after(() => rmSync(root, { recursive: true, force: true }));
 cpSync(join(projectRoot, "src"), join(root, "src"), { recursive: true });
 symlinkSync(join(projectRoot, "node_modules"), join(root, "node_modules"), "dir");
 
+const commitSha = "a".repeat(40);
 const sonarMock = join(root, "sonar-mock.mjs");
 writeFileSync(sonarMock, `globalThis.fetch = async (input) => {
-  const path = new URL(input).pathname;
-  const payload = path.endsWith("/qualitygates/project_status")
-    ? { projectStatus: { status: "OK", conditions: [], periods: [{ date: "2026-12-23T00:00:00.000Z" }] } }
-    : path.endsWith("/issues/search")
-      ? { issues: [], total: 0 }
-      : null;
+  const url = new URL(input);
+  const path = url.pathname;
+  const payload = path.endsWith("/project_analyses/search")
+    ? { analyses: [{ key: "analysis-test", revision: process.env.GITHUB_SHA, date: "2026-12-23T00:00:00.000Z" }] }
+    : path.endsWith("/qualitygates/project_status")
+      ? { projectStatus: { status: "OK", conditions: [], periods: [{ date: "2026-12-23T00:00:00.000Z" }] } }
+      : path.endsWith("/issues/search")
+        ? { issues: [], total: 0 }
+        : null;
   if (!payload) throw new Error("unexpected Sonar request");
   return new Response(JSON.stringify(payload), {
     status: 200,
@@ -35,6 +39,8 @@ function runCommand(command, runId) {
     CLEAN_FIXTURE: "1",
     REQUIRE_SONAR_GATE: "1",
     RUN_ID: runId,
+    GITHUB_SHA: commitSha,
+    GITHUB_REF_NAME: "test-branch",
   };
   for (const key of ["MODEL_API_KEY", "MODEL_ID", "MODEL_BASE_URL", "MODEL_SERVICE", "ENABLE_CREW_AGENTS", "REGEN_CHECKER", "TIRION_BIN"]) {
     delete env[key];
