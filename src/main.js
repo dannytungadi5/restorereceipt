@@ -250,6 +250,7 @@ async function main() {
     console.log(`fingerprint ${fp}`);
     console.log(`chunks ${chunksOk}/${manifest.chunks} ok, ${ordered.length - chunksOk} failed`);
     console.log("VERIFICATION ONLY (no release decision)");
+    process.exitCode = 2;
     return;
   }
 
