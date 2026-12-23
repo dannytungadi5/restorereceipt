@@ -86,6 +86,12 @@ When `src/main.js` creates a new fixture without `CLEAN_FIXTURE=1`, it plants th
 5. **Demo video (10 points):** [VIDEO_LINK]
 
 
+## Six-hour run logs
+
+`runs/six-hour-leg-1.log` and `runs/six-hour-leg-2.log` are the two legs of the six-hour unattended run, copied unchanged from the artifacts of [run #5](https://github.com/dannytungadi5/restorereceipt/actions/runs/51187630798) on commit `8abe29c`.
+
+The shift ran 26 passes between 2026-12-22T22:34:40Z and 2026-12-23T04:41:27Z, 6 h 06 m 47 s of logged shift, as two chained legs of 3.05 h each. Leg 1 completed passes 1 to 13 and ended at 2026-12-23T01:37:40Z. Leg 2 started on a new runner at 2026-12-23T01:38:27Z with pass 14 and ended at 2026-12-23T04:41:27Z after pass 26. This is two runner processes handing over through the uploaded artifact, not one uninterrupted process. `runs/six-hour-leg-2.log` is the cumulative log: it repeats leg 1's lines and then continues.
+
 ## Evidence
 
 
@@ -93,4 +99,5 @@ When `src/main.js` creates a new fixture without `CLEAN_FIXTURE=1`, it plants th
 - **Six-hour unattended run:** [run #5](https://github.com/dannytungadi5/restorereceipt/actions/runs/51187630798) ran 6 h 07 m across 26 passes on commit `8abe29c`. At that commit, the first pass used the crew path and later passes did not. Read it for duration and restore activity, not as evidence that all 26 passes produced crew release decisions.
 - **Current script:** `scripts/night-shift.sh` enables the crew on every pass. `runs/night-shift-smoke.log` is a local 0.035-hour, five-pass smoke run, not the six-hour unattended run.
 - **Release run:** [run #17](https://github.com/dannytungadi5/restorereceipt/actions/runs/51355067785) completed the clean demonstration pass on commit `3ec7a0ef553629ee5fe771c1f77cf470fdc6a300`. Both night-shift leg jobs were skipped, so this run does not provide six-hour or inter-leg resume evidence.
+- **AI model used besides Tirion:** DeepSeek V4.1 Flash, served through an OpenAI-compatible endpoint.
 - **Captured release sample:** run #14 on commit `48140b7de31e984fca89c21e2bbed52d2a50b4e5` produced the receipt and report stored under `examples/clean-run-48140b7/`. Its separate kill check is verification-only; it does not prove crew-mode kill/resume.
