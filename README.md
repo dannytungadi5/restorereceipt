@@ -1,150 +1,58 @@
 # RestoreReceipt
 
-**A backup you have never restored is a rumour. RestoreReceipt turns it into a receipt.**
+**A backup you have never restored is a rumour.** RestoreReceipt restores backup chunks into a target, checks them against the manifest, and records the result in a JSON receipt. It detects and reports damaged or incomplete restores; it does not repair backup data.
 
-RestoreReceipt restores a backup, verifies every chunk against the record taken when the
-backup was made, and hands back a machine-readable release decision. It is not a triage tool
-and it does not fix anything. It proves.
+## What the receipt means
 
-```
-$ node src/main.js control
-fingerprint 61a1a643471280746e3b427bc6087deb9d9c5eed160c49c3db2d3124ca8f7d4f
-chunks 37/40 ok, 3 failed
-receipt runs/control/receipt.json
-DO NOT RELEASE
-- chunk 12 (items) drifted
-- chunk 27 (payments) short
-- chunk 33 (payments) corrupt
-$ echo $?
-1
-```
+The receipt gives a release pipeline a decision it can check:
 
-## Why a decision, not a report
+- **SAFE TO RELEASE** requires a verified result for every manifest chunk, no failed chunks, a fingerprint that matches the control run, every mutation case caught, a validated checker, complete agent handoffs, and a passed code-quality gate.
+- **DO NOT RELEASE** means one or more required checks failed. The receipt records failed chunks and the other check results.
 
-A nightly restore that ends in "here is what I found" leaves the release to a human reading a
-log at 7am. RestoreReceipt ends in one of two answers, and the answer is a file a pipeline can
-gate on:
+The command exits non-zero for **DO NOT RELEASE**, so `node src/main.js run && deploy` stops a release when the restore is not safe.
 
-- **SAFE TO RELEASE** when every chunk matches the record, the fingerprint matches an
-  uninterrupted control run, the mutation set was fully caught, and the code quality gate on
-  the data path passed.
-- **DO NOT RELEASE** otherwise, with the exact chunk and table that failed.
+## Restore and verify
 
-The command exits non-zero on DO NOT RELEASE, so `node src/main.js run && deploy` does the
-right thing without anyone reading prose.
+Each manifest chunk is restored to the target, checked against its recorded digest, and recorded in the run log and receipt. A chunk that does not match is reported with its chunk number, table, and status. The restore does not repair the backup.
 
-## The crew
+## The morning report
 
-Three roles, one workflow:
+Every run that produces a decision also writes `runs/&lt;runId&gt;/report.md`. It states the decision first, then the restore time it measured on the fixture, then each failed chunk with the action it needs: restore again from the source copy when the source still matches the manifest, or replace the source copy when it does not.
 
-| Role | What it does |
-| --- | --- |
-| **Restorer** | Restores one chunk at a time into the target store, throttled by real work: decompress, parse, write, checkpoint. |
-| **Verifier** | Hashes the restored chunk, compares it with the manifest, and judges it `ok`, `corrupt`, `short` or `drifted`. |
-| **Scribe** | Writes the morning report and the receipt from what the other two recorded. |
+## Crash recovery
 
-Each chunk gets a log line, a hash-chain step and an idempotency key, so a chunk that is
-finished stays finished.
-
-## Crash and resume, proven rather than claimed
-
-```bash
-bash scripts/pull-the-plug.sh
-```
-
-That script runs an uninterrupted control pass, then kills a second pass with `SIGKILL` as soon
-as the first chunk has been verified, then resumes it from the checkpoint the dead process left
-on disk. The two passes must end with the **identical fingerprint**:
-
-```
-control fingerprint: 61a1a643471280746e3b427bc6087deb9d9c5eed160c49c3db2d3124ca8f7d4f
-crashed fingerprint: 61a1a643471280746e3b427bc6087deb9d9c5eed160c49c3db2d3124ca8f7d4f
-PASS: identical fingerprint after a SIGKILL at chunk 15 and a resume
-```
-
-The fingerprint is a pure function of the per-chunk verdicts, deduplicated by chunk and ordered,
-so a batch that is replayed after a crash cannot change it. That property was wrong until the
-kill test caught it.
+`bash scripts/pull-the-plug.sh` interrupts a restore, resumes from its checkpoint, and checks that completed work is not replayed and that the resumed run matches the control fingerprint.
 
 ## Run it
 
-```bash
-npm install
-node src/main.js control     # uninterrupted pass, records the fingerprint to compare against
-node src/main.js run         # a pass a judge may kill and resume
-node src/main.js resume      # continue from the last checkpoint
-node src/main.js mutation    # judge corruptions the harness has never seen
-bash scripts/pull-the-plug.sh
-```
+Node 22.18 or later.
 
-Node 22.18 or later. The fixture is generated deterministically from a seed, so a fresh clone
-produces byte-identical chunks and digests.
+`npm ci`, then `npm test`, then `node src/main.js control` for the uninterrupted baseline and its fingerprint, `node src/main.js run` to restore and verify a fixture, `node src/main.js resume` to continue from the last checkpoint, `node src/main.js mutation` to test the verifier against mutations, and `bash scripts/pull-the-plug.sh` for the kill and resume test.
 
-The generated checker needs one credential in the environment, `MODEL_API_KEY`. If you point the run
-at your own copy of the generator, `TIRION_BIN` must be the absolute path to the executable; a bare
-name or a relative path is rejected on purpose.
+A fresh default fixture contains three planted corruptions and should end in **DO NOT RELEASE**. `fixture/corruptions.md` records what was planted. The mutation test checks twelve additional cases in five forms.
 
-The workflow checks the installer against a pinned SHA-256 digest before execution. This pins the
-expected bytes; it does not prove publisher authenticity.
+## Night Shift scorecard
 
-## The fixture and its planted corruptions
+1. **Tirion and SonarQube (25 points):** the Tirion-generated checker is validated before use, and the live SonarQube gate and issues are read before a run starts; see `src/tirion.js` and `src/sonar.js`, and run `REQUIRE_SONAR_GATE=1 npm run kill-test`.
+2. **Omega (25 points):** the Omega workflow performs chunk restore and verification in checkpointed steps that can resume after interruption; see `src/crew.js` and `src/main.js`, and run `npm run kill-test`.
+3. **How the two tools work together (20 points):** SonarQube evidence passes through the Omega audit and the Tirion handoff before a receipt is written, and a release decision is refused when those handoffs are incomplete; see `src/crew.js`, `src/sonar.js` and `src/receipt.js`.
+4. **Would a real team leave this running? (20 points):** the receipt blocks release unless every manifest chunk is verified and the integrity, mutation, workflow and code-quality checks pass; see `src/receipt.js`, and run `node src/main.js control` against the planted fixture, which is expected to end in **DO NOT RELEASE** and exit non-zero by design.
+5. **Demo video (10 points):** [VIDEO_LINK]
 
-`node src/main.js control` generates 40 chunks from seed 1 unless `fixture/data` already exists.
-Three of them are deliberately damaged, and the damage is documented in
-`fixture/corruptions.md`: one drifted value, one chunk that lost the tail of its rows, and one
-chunk whose payload is not the row array it should be.
+## Evidence
 
-The morning report is never told which three. It has to find them, which is the difference
-between a demo and a proof.
+- **SonarQube Cloud:** [main project](https://sonarcloud.io/dashboard?id=dannytungadi5_restorereceipt&branch=main), gate passed on the current main analysis.
+- **Six-hour unattended run:** [run #5](https://github.com/dannytungadi5/restorereceipt/actions/runs/51187630798) ran 6 h 07 m across 26 passes on commit `8abe29c`. Read it for duration and restore activity only: those passes ran without the crew path, so their release decisions are not valid evidence of a release.
+- **Release evidence:** [CLEAN_PASS_LINK]
 
-The mutation set goes further: `scripts/mutation-check.js` builds a second fixture from a
-different seed and breaks twelve chunks in five ways the demo never used, then asks the same
-checker to judge them. A checker tuned to the demo scores badly there.
+The project owner dispatches each run and pays for model calls from an existing prepaid balance; a scheduled trigger can be added with the owner's approval.
 
-## The receipt
+## Limits
 
-```json
-{
-  "schema": 1,
-  "run_id": "2026-12-22T13-58-32-461Z",
-  "started_at": "...",
-  "ended_at": "...",
-  "chunks_total": 40,
-  "chunks_ok": 37,
-  "chunks_failed": 3,
-  "failed": [{ "chunk": 12, "table": "items", "status": "drifted" }],
-  "rto_seconds": 41,
-  "fingerprint": "61a1a6...",
-  "control_fingerprint": "61a1a6...",
-  "fingerprints_match": true,
-  "crash": { "killed_at_chunk": 15, "resumed_from_superstep": 6 },
-  "mutation": { "total": 12, "caught": 12 },
-  "checker_source": "generated",
-  "sonarqube": { "gate": "PASSED", "project": "..." },
-  "decision": "DO NOT RELEASE",
-  "reasons": ["chunk 12 (items) drifted"]
-}
-```
-
-`decision` is SAFE TO RELEASE only when nothing failed, the fingerprints match, the mutation set
-was fully caught, the checker came from the code generator, and the quality gate passed.
-
-## The checker is generated, and has no fallback
-
-The per-chunk checker is written by the coding agent at the start of a run, then validated: it
-must call a known-good chunk `ok` and a tampered chunk not-`ok`, with one repair attempt. If it
-cannot pass that validation, the run refuses to produce a release decision and the receipt says
-`checker_source: "unavailable"` with the decision `DO NOT RELEASE`. There is deliberately no
-built-in fallback: a silent fallback would mean the verification runs whether or not the agent
-does, and then the agent is decoration rather than the mechanism.
-
-## Limits, honestly
-
-- The fixture is synthetic. It proves the mechanics, not your production database.
-- The fingerprint proves that what came back out matches the record taken at backup time. It
-  does not prove the record itself is right.
+- The fixture is synthetic. It tests the restore process, not a production database.
+- The fingerprint shows whether restored data matches the manifest. It does not prove the manifest itself is correct.
 - Restore time is measured on this fixture; it is not a projection for a real dataset.
-- One process, one host. Nothing here coordinates two restorers on the same target.
+- The workflow uses one target at a time and does not coordinate concurrent restorers.
 
 ## Licence
 
