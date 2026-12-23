@@ -225,6 +225,13 @@ async function main() {
   if (cmd === "control") {
     mkdirSync("runs/control", { recursive: true });
     writeFileSync("runs/control/fingerprint.txt", fp);
+    // A control pass records the baseline fingerprint; it is not a release decision.
+    const chunksOk = ordered.filter((result) => result.status === "ok").length;
+    const chunksFailed = ordered.length - chunksOk;
+    console.log(`control fingerprint ${fp}`);
+    console.log(`chunks ${chunksOk}/${manifest.chunks} ok, ${chunksFailed} failed`);
+    console.log("CONTROL BASELINE RECORDED");
+    return;
   }
 
   const receipt = buildReceipt({
