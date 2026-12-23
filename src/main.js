@@ -81,9 +81,10 @@ async function main() {
   });
 
   if (!check) {
-    // Never write a receipt without verified results for every manifest chunk.
+    // Without the registered crew, this run cannot make a release decision.
     appendToLog(logPath, { ts: new Date().toISOString(), phase: "refusal", reason: "checker unavailable; no receipt written" });
-    console.error("DO NOT RELEASE");
+    if (process.env.ENABLE_CREW_AGENTS === "1") console.error("DO NOT RELEASE");
+    else console.error("VERIFICATION ONLY");
     console.error("No verification checker is available; no receipt was written because no chunks were verified.");
     process.exit(1);
   }
@@ -234,6 +235,24 @@ async function main() {
     return;
   }
 
+  const agentWorkflow = readAgentWorkflow(logPath);
+  if (!agentWorkflow.enabled) {
+    appendToLog(logPath, {
+      ts: new Date().toISOString(),
+      phase: "verification-only",
+      chunksVerified: ordered.length,
+      chunksTotal: manifest.chunks,
+      fingerprint: fp,
+      reason: "registered crew disabled; no release decision made",
+    });
+    const chunksOk = ordered.filter((result) => result.status === "ok").length;
+    console.log(`run ${runId}`);
+    console.log(`fingerprint ${fp}`);
+    console.log(`chunks ${chunksOk}/${manifest.chunks} ok, ${ordered.length - chunksOk} failed`);
+    console.log("VERIFICATION ONLY (no release decision)");
+    return;
+  }
+
   const receipt = buildReceipt({
     runId,
     startedAt,
@@ -247,7 +266,7 @@ async function main() {
     mutation: readMutation(),
     checkerSource: "tirion",
     sonarqube,
-    agentWorkflow: readAgentWorkflow(logPath),
+    agentWorkflow,
   });
   const path = writeReceipt(runDir, receipt);
   const reportPath = writeMorningReport(runDir, receipt, manifest, dataDir);
