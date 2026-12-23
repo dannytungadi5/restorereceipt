@@ -83,7 +83,7 @@ When `src/main.js` creates a new fixture without `CLEAN_FIXTURE=1`, it plants th
 2. **Omega (25 points):** the workflow performs chunk restore and verification in checkpointed steps that can resume after interruption; see `src/crew.js` and `src/main.js`.
 3. **How the two tools work together (20 points):** the run-start Sonar evidence and checker handoffs are recorded in the workflow; the release decision uses the current live Sonar snapshot and refuses when required handoffs are incomplete.
 4. **Would a real team leave this running? (20 points):** the receipt blocks release unless every manifest chunk is verified and the integrity, mutation, workflow and code-quality checks pass.
-5. **Demo video (10 points):** [VIDEO_LINK]
+5. **Demo video (10 points):** https://youtu.be/hbSZJYxUrqc
 
 
 ## Six-hour run logs
