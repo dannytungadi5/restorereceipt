@@ -65,7 +65,13 @@ for (let i = 0; i < 12; i += 1) {
 }
 
 const logPath = join(work, "tirion-calls.jsonl");
-const sonarqube = process.env.REGEN_CHECKER === "1" ? await readSonarSnapshot() : undefined;
+const actionBranch = process.env.GITHUB_REF_TYPE === "tag"
+  ? ""
+  : process.env.GITHUB_HEAD_REF?.trim() || process.env.GITHUB_REF_NAME?.trim() || "";
+const actionCommitSha = process.env.GITHUB_SHA?.trim() ?? "";
+const sonarqube = process.env.REGEN_CHECKER === "1"
+  ? await readSonarSnapshot({ branch: actionBranch, commitSha: actionCommitSha })
+  : undefined;
 const check = await getChecker(logPath, sonarqube);
 if (!check) {
   const out = { total: cases.length, caught: 0, checker: "unavailable" };
