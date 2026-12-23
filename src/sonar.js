@@ -1,22 +1,47 @@
 import { createHash } from "node:crypto";
 
-const DEFAULT_PROJECT = "dannytungadi5_restorereceipt";
+export const SONAR_PROJECT_KEY = "dannytungadi5_restorereceipt";
 const BASE = "https://sonarcloud.io/api";
+const COMMIT_RE = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+const ANALYSIS_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 
 /**
- * Read the live quality gate and open issues from the public project API.
- * Natural-language issue text is deliberately excluded from the returned payload.
- * @param {{project?: string, branch?: string}} [options]
+ * Read the quality gate for the latest Sonar analysis of the current project branch,
+ * and require that analysis to match the exact checked-out commit.
+ * @param {{branch: string, commitSha: string}} options
  */
-export async function readSonarSnapshot({ project = process.env.SONAR_PROJECT_KEY ?? DEFAULT_PROJECT, branch = "main" } = {}) {
-  if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(project) || !/^[A-Za-z0-9_.\/-]{1,100}$/.test(branch)) {
-    throw new Error("invalid Sonar project or branch identifier");
+export async function readSonarSnapshot({ branch, commitSha } = {}) {
+  if (process.env.SONAR_PROJECT_KEY && process.env.SONAR_PROJECT_KEY !== SONAR_PROJECT_KEY) {
+    throw new Error("Sonar project override does not match the pinned project");
   }
+  if (!/^[A-Za-z0-9_.\/-]{1,100}$/.test(branch ?? "")) {
+    throw new Error("current branch is missing or invalid for Sonar analysis");
+  }
+  if (!COMMIT_RE.test(commitSha ?? "")) {
+    throw new Error("current commit is missing or invalid for Sonar analysis");
+  }
+
+  const analysesUrl = new URL(`${BASE}/project_analyses/search`);
+  analysesUrl.searchParams.set("project", SONAR_PROJECT_KEY);
+  analysesUrl.searchParams.set("branch", branch);
+  analysesUrl.searchParams.set("ps", "1");
+  const analysesResponse = await fetchJson(analysesUrl);
+  const analysis = Array.isArray(analysesResponse.analyses) ? analysesResponse.analyses[0] : null;
+  const analysisId = boundedText(analysis?.key, 100);
+  const revision = boundedText(analysis?.revision, 64).toLowerCase();
+  if (!analysis || !ANALYSIS_ID_RE.test(analysisId) || !COMMIT_RE.test(revision)) {
+    throw new Error("Sonar analysis identity or revision was not verifiable");
+  }
+  if (revision !== commitSha.toLowerCase()) {
+    throw new Error("Sonar analysis revision does not match the current commit");
+  }
+
+  // Query the gate for this exact analysis, not for whichever project/branch analysis is current
+  // by the time a second request reaches SonarCloud.
   const gateUrl = new URL(`${BASE}/qualitygates/project_status`);
-  gateUrl.searchParams.set("projectKey", project);
-  gateUrl.searchParams.set("branch", branch);
+  gateUrl.searchParams.set("analysisId", analysisId);
   const issuesUrl = new URL(`${BASE}/issues/search`);
-  issuesUrl.searchParams.set("componentKeys", project);
+  issuesUrl.searchParams.set("componentKeys", SONAR_PROJECT_KEY);
   issuesUrl.searchParams.set("branch", branch);
   issuesUrl.searchParams.set("statuses", "OPEN");
   issuesUrl.searchParams.set("ps", "100");
@@ -51,10 +76,12 @@ export async function readSonarSnapshot({ project = process.env.SONAR_PROJECT_KE
     : [];
   const snapshot = {
     source: "SonarCloud public API",
-    project,
+    project: SONAR_PROJECT_KEY,
     branch,
+    analysisId,
+    revision,
     checkedAt: new Date().toISOString(),
-    analysisAt: boundedText(gateResponse.projectStatus.periods?.[0]?.date ?? "", 40),
+    analysisAt: boundedText(analysis.date, 40),
     gate: gate === "OK" ? "PASSED" : gate,
     issuesTotal: total,
     findings,
@@ -80,11 +107,13 @@ function boundedText(value, max) {
   return typeof value === "string" ? value.slice(0, max) : "";
 }
 
-export function unavailableSonarSnapshot() {
+export function unavailableSonarSnapshot({ branch = "unknown" } = {}) {
   return {
     source: "SonarCloud public API",
-    project: process.env.SONAR_PROJECT_KEY ?? DEFAULT_PROJECT,
-    branch: "main",
+    project: SONAR_PROJECT_KEY,
+    branch,
+    analysisId: "",
+    revision: "",
     checkedAt: new Date().toISOString(),
     analysisAt: "",
     gate: "UNKNOWN",

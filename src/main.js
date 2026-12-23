@@ -9,14 +9,16 @@
  * Exits non-zero whenever the release decision is not SAFE TO RELEASE, so a release
  * pipeline can gate on the exit code alone.
  */
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCrew } from "./crew.js";
 import { makeFixture } from "./fixture.js";
 import { appendToLog, fingerprint } from "./fingerprint.js";
 import { buildReceipt, decide, reasonFor, writeReceipt } from "./receipt.js";
-import { getChecker } from "./tirion.js";
-import { readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
+import { generatedCheckerHash, getChecker } from "./tirion.js";
+import { SONAR_PROJECT_KEY, readSonarSnapshot, unavailableSonarSnapshot } from "./sonar.js";
 import { writeMorningReport } from "./report.js";
 
 const cmd = process.argv[2] ?? "run";
@@ -48,19 +50,23 @@ async function main() {
       else console.error(planted.stdout.trim());
     }
   }
-  const manifest = JSON.parse(readFileSync(join(dataDir, "manifest.json"), "utf8"));
+  const manifestBytes = readFileSync(join(dataDir, "manifest.json"));
+  const manifestDigest = createHash("sha256").update(manifestBytes).digest("hex");
+  const manifest = JSON.parse(manifestBytes.toString("utf8"));
+  const commitSha = resolveCommitSha();
+  const branch = resolveBranch();
   const targetDir = join(runDir, "target");
   mkdirSync(targetDir, { recursive: true });
 
   let sonarqube;
   try {
-    sonarqube = await readSonarSnapshot();
+    sonarqube = await readSonarSnapshot({ branch, commitSha });
   } catch {
-    console.error("Sonar quality-gate evidence unavailable; the receipt will fail closed.");
-    sonarqube = unavailableSonarSnapshot();
+    console.error("Sonar quality-gate evidence unavailable or not pinned to this commit; the receipt will fail closed.");
+    sonarqube = unavailableSonarSnapshot({ branch: branch || "unknown" });
   }
   if (cmd === "preflight") {
-    console.log(JSON.stringify({ gate: sonarqube.gate, issueCount: sonarqube.issuesTotal, evidenceHash: sonarqube.evidenceHash }));
+    console.log(JSON.stringify({ gate: sonarqube.gate, project: sonarqube.project, branch: sonarqube.branch, revision: sonarqube.revision, analysisId: sonarqube.analysisId, issueCount: sonarqube.issuesTotal, evidenceHash: sonarqube.evidenceHash }));
     process.exit(sonarqube.gate === "PASSED" && sonarqube.issuesTotal !== null ? 0 : 2);
   }
   if (process.env.REQUIRE_SONAR_GATE === "1" && sonarqube.gate !== "PASSED") {
@@ -68,6 +74,16 @@ async function main() {
     process.exit(2);
   }
   const check = await getChecker(join(runDir, "tirion-calls.jsonl"), sonarqube);
+  const checkerHash = check ? generatedCheckerHash() : "";
+  const currentRunEvidence = {
+    commitSha,
+    checkerHash,
+    manifestDigest,
+    fixtureSeed: manifest.seed,
+    sonarProject: SONAR_PROJECT_KEY,
+    sonarBranch: sonarqube.branch,
+    sonarRevision: sonarqube.revision,
+  };
   appendToLog(logPath, {
     ts: new Date().toISOString(),
     phase: "start",
@@ -75,6 +91,13 @@ async function main() {
     command: cmd,
     chunks: manifest.chunks,
     checker: check ? "tirion" : "unavailable",
+    checkerHash,
+    commitSha,
+    manifestDigest,
+    fixtureSeed: manifest.seed,
+    sonarProject: sonarqube.project,
+    sonarBranch: sonarqube.branch,
+    sonarRevision: sonarqube.revision,
     sonarGate: sonarqube.gate,
     sonarEvidenceHash: sonarqube.evidenceHash,
     sonarIssueCount: sonarqube.issuesTotal,
@@ -263,15 +286,19 @@ async function main() {
     rtoSeconds,
     fingerprint: fp,
     controlFingerprint: readControl(),
+    commitSha,
+    checkerHash,
+    manifestDigest,
+    fixtureSeed: manifest.seed,
     crash: resumed ? { killedAtChunk: before.killedAtChunk ?? null, resumedFromSuperstep: before.superstep } : null,
     mutation: readMutation(),
     checkerSource: "tirion",
     sonarqube,
     agentWorkflow,
-  });
+  }, currentRunEvidence);
   const path = writeReceipt(runDir, receipt);
   const reportPath = writeMorningReport(runDir, receipt, manifest, dataDir);
-  const decision = decide(receipt);
+  const decision = decide(receipt, currentRunEvidence);
 
   console.log(`run ${runId}`);
   console.log(`fingerprint ${fp}`);
@@ -279,7 +306,7 @@ async function main() {
   console.log(`receipt ${path}`);
   console.log(`report ${reportPath}`);
   console.log(decision);
-  for (const line of reasonFor(receipt)) console.log(`- ${line}`);
+  for (const line of reasonFor(receipt, currentRunEvidence)) console.log(`- ${line}`);
   process.exit(decision === "SAFE TO RELEASE" ? 0 : 1);
 }
 
@@ -354,6 +381,32 @@ function readControl() {
 function readMutation() {
   const p = "runs/mutation/result.json";
   return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : { total: 0, caught: 0 };
+}
+
+function gitValue(args) {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+  } catch {
+    return "";
+  }
+}
+
+function resolveCommitSha() {
+  const gitHead = gitValue(["rev-parse", "HEAD"]);
+  const actionSha = process.env.GITHUB_SHA?.trim() ?? "";
+  if (actionSha && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(actionSha)) return "";
+  if (gitHead && actionSha && gitHead.toLowerCase() !== actionSha.toLowerCase()) return "";
+  const commitSha = gitHead || actionSha;
+  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commitSha) ? commitSha.toLowerCase() : "";
+}
+
+function resolveBranch() {
+  if (process.env.GITHUB_REF_TYPE === "tag") return "";
+  const actionBranch = process.env.GITHUB_HEAD_REF?.trim() || process.env.GITHUB_REF_NAME?.trim() || "";
+  const gitBranch = gitValue(["branch", "--show-current"]);
+  if (actionBranch && gitBranch && !process.env.GITHUB_HEAD_REF && actionBranch !== gitBranch) return "";
+  const branch = actionBranch || gitBranch;
+  return /^[A-Za-z0-9_.\/-]{1,100}$/.test(branch) ? branch : "";
 }
 
 main().catch((err) => {

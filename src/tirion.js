@@ -197,5 +197,10 @@ export async function getChecker(logPath = "runs/tirion-calls.jsonl", sonarqube)
   return check;
 }
 
+export function generatedCheckerHash() {
+  if (!existsSync(GENERATED)) return "";
+  return createHash("sha256").update(readFileSync(GENERATED)).digest("hex");
+}
+
 export const generatedPath = GENERATED;
 export { writeFileSync, join };
