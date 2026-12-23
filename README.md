@@ -13,6 +13,8 @@ The receipt gives a release pipeline a decision it can check:
 - **SAFE TO RELEASE** requires a verified result for every manifest chunk, no failed chunks, a fingerprint that matches the control run, every mutation case caught, a validated checker, complete agent handoffs, and a passed code-quality gate.
 - **DO NOT RELEASE** means one or more required checks failed. The receipt records failed chunks and the other check results.
 
+The receipt binds the run to the checked-out commit, the generated checker hash, the fixture manifest digest and seed, and a Sonar analysis for the pinned project and branch. Sonar's analysis revision must equal the checked-out commit. Missing or mismatched evidence refuses release.
+
 
 The command exits non-zero for **DO NOT RELEASE**, so `node src/main.js run && deploy` stops a release when the restore is not safe.
 
@@ -32,7 +34,7 @@ Every run that produces a decision also writes `runs/&lt;runId&gt;/report.md`. I
 ## Crash recovery
 
 
-`bash scripts/pull-the-plug.sh` interrupts a restore, resumes from its checkpoint, and checks that completed work is not replayed and that the resumed run matches the control fingerprint.
+`bash scripts/pull-the-plug.sh` interrupts a restore, resumes from its checkpoint, and checks that completed work is not replayed and that the resumed run matches the control fingerprint. It prints both fingerprints and a `PASS` line when they match. This verification-only test does not make a release decision.
 
 
 ## Run it
@@ -41,10 +43,10 @@ Every run that produces a decision also writes `runs/&lt;runId&gt;/report.md`. I
 Node 22.18 or later.
 
 
-`npm ci`, then `npm test`, then `node src/main.js control` for the uninterrupted baseline and its fingerprint, `node src/main.js run` to restore and verify a fixture, `node src/main.js resume` to continue from the last checkpoint, `node src/main.js mutation` to test the verifier against mutations, and `bash scripts/pull-the-plug.sh` for the kill and resume test.
+`npm ci`, then `npm test`, then `node src/main.js control` for the uninterrupted baseline and its fingerprint, `node src/main.js run` to restore and verify a fixture (without the registered crew it ends in `VERIFICATION ONLY` and makes no release decision), `ENABLE_CREW_AGENTS=1 node src/main.js run` for a crew-enabled run that can make a release decision when the checker and required gate evidence are available, `node src/main.js resume` to continue from the last checkpoint, `node src/main.js mutation` to test the verifier against mutations, and `bash scripts/pull-the-plug.sh` for the kill/resume test, which compares control and resumed fingerprints in verification-only mode and prints `PASS` without a receipt.
 
 
-A fresh default fixture contains three planted corruptions and should end in **DO NOT RELEASE**. `fixture/corruptions.md` records what was planted. The mutation test checks twelve additional cases in five forms.
+A fresh default fixture contains three planted corruptions. A full run with the registered crew enabled and the required checker and gate evidence should end in **DO NOT RELEASE**; without the crew, it is verification-only and makes no release decision. `fixture/corruptions.md` records what was planted. The mutation test checks twelve additional cases in five forms.
 
 
 ## Night Shift scorecard
@@ -53,7 +55,7 @@ A fresh default fixture contains three planted corruptions and should end in **D
 1. **Tirion and SonarQube (25 points):** the Tirion-generated checker is validated before use, and the live SonarQube gate and issues are read before a run starts; see `src/tirion.js` and `src/sonar.js`, and run `REQUIRE_SONAR_GATE=1 npm run kill-test`.
 2. **Omega (25 points):** the Omega workflow performs chunk restore and verification in checkpointed steps that can resume after interruption; see `src/crew.js` and `src/main.js`, and run `npm run kill-test`.
 3. **How the two tools work together (20 points):** SonarQube evidence passes through the Omega audit and the Tirion handoff before a receipt is written, and a release decision is refused when those handoffs are incomplete; see `src/crew.js`, `src/sonar.js` and `src/receipt.js`.
-4. **Would a real team leave this running? (20 points):** the receipt blocks release unless every manifest chunk is verified and the integrity, mutation, workflow and code-quality checks pass; see `src/receipt.js`, and run `node src/main.js control` against the planted fixture, which is expected to end in **DO NOT RELEASE** and exit non-zero by design.
+4. **Would a real team leave this running? (20 points):** the receipt blocks release unless every manifest chunk is verified and the integrity, mutation, workflow and code-quality checks pass; see `src/receipt.js`. `node src/main.js control` records the baseline fingerprint, prints **CONTROL BASELINE RECORDED**, and exits 0 on the planted fixture. A full crew-enabled run with the required checker and gate evidence produces **DO NOT RELEASE** for that damaged fixture and exits non-zero.
 5. **Demo video (10 points):** [VIDEO_LINK]
 
 
